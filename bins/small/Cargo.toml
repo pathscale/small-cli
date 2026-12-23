@@ -11,7 +11,7 @@ keywords = ["ai", "agent", "cli", "coding"]
 categories = ["command-line-utilities"]
 
 [[bin]]
-name = "small"
+name = "small-cli"
 path = "src/main.rs"
 
 [dependencies]

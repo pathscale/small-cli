@@ -808,7 +808,7 @@ dependencies = [
 
 [[package]]
 name = "small-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ekostd",
  "serde_json",
@@ -817,7 +817,7 @@ dependencies = [
 
 [[package]]
 name = "small-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ekostd",
  "nago-http",

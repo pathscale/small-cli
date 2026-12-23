@@ -22,7 +22,7 @@ Interactive TUI coding agents often carry a 10K to 15K token fixed overhead per 
 cargo install small-cli
 ```
 
-This installs the `small` binary to `~/.cargo/bin/small`.
+This installs the `small-cli` binary to `~/.cargo/bin/small-cli`.
 
 ### From GitHub
 
@@ -36,7 +36,7 @@ cargo install --git https://github.com/pathscale/small-cli small-cli
 git clone https://github.com/pathscale/small-cli
 cd small-cli
 cargo build --release
-cp target/release/small ~/.local/bin/small
+cp target/release/small-cli ~/.local/bin/small-cli
 ```
 
 ## Usage
@@ -52,7 +52,7 @@ Set an API key via environment variable (`DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, `
 Run a headless subagent task:
 
 ```sh
-small -m deepseek/deepseek-flash \
+small-cli -m deepseek/deepseek-flash \
   --cwd /path/to/repo \
   --reasoning-effort none \
   --trace-tokens \

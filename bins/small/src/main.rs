@@ -3,8 +3,8 @@ use small_core::config::{ProviderEndpoint, ReasoningEffort};
 
 fn print_usage() {
     eprintln!(
-        "small 0.1.0 - ultra-lean, low-token headless coding subagent CLI\n\n\
-         Usage:\n  small -m <provider/model> [OPTIONS] <PROMPT...>\n\n\
+        "small-cli 0.1.1 - ultra-lean, low-token headless coding subagent CLI\n\n\
+         Usage:\n  small-cli -m <provider/model> [OPTIONS] <PROMPT...>\n\n\
          Options:\n  \
            -m, --model <PROVIDER/MODEL>     Model spec (e.g. deepseek/deepseek-flash, subconscious/subconscious/deepseek-v4.1-flash-1214)\n  \
            --cwd <DIR>                      Workspace directory (default: current directory)\n  \
@@ -49,7 +49,7 @@ fn main() {
                 std::process::exit(0);
             }
             "-V" | "--version" => {
-                println!("small 0.1.0");
+                println!("small-cli 0.1.1");
                 std::process::exit(0);
             }
             "-p" | "--print" | "--yolo" | "--dangerously-skip-permissions" => {
