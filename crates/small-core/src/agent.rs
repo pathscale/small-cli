@@ -91,7 +91,12 @@ pub fn run_headless(
     let mut final_text = String::new();
     let mut completed = false;
 
-    for step in 1..=opts.max_steps {
+    let step_limit = if opts.max_steps == 0 {
+        usize::MAX
+    } else {
+        opts.max_steps
+    };
+    for step in 1..=step_limit {
         if let Some(event) = take_steer(opts.steer_file.as_deref()) {
             match event {
                 SteerEvent::Cancel => {
