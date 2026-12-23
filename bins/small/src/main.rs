@@ -383,8 +383,16 @@ fn main() {
         }
     }) {
         Ok(res) => {
-            println!("{}", res.final_text);
+            if !res.final_text.is_empty() {
+                println!("{}", res.final_text);
+            }
             eprintln!("{}", res.trace.summary_line());
+            if res.hit_max_steps {
+                eprintln!(
+                    "small: warning: reached --max-steps ({max_steps}) while model was still emitting tool calls"
+                );
+                std::process::exit(3);
+            }
         }
         Err(err) => {
             eprintln!("small: {err}");

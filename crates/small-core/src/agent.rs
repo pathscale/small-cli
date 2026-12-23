@@ -41,6 +41,7 @@ pub struct RunOptions {
 pub struct RunResult {
     pub final_text: String,
     pub trace: SessionTrace,
+    pub hit_max_steps: bool,
 }
 
 enum SteerEvent {
@@ -88,12 +89,14 @@ pub fn run_headless(
     ];
     let mut trace = SessionTrace::new(endpoint.provider.clone(), endpoint.model.clone());
     let mut final_text = String::new();
+    let mut completed = false;
 
     for step in 1..=opts.max_steps {
         if let Some(event) = take_steer(opts.steer_file.as_deref()) {
             match event {
                 SteerEvent::Cancel => {
                     final_text = "[steered: cancelled]".into();
+                    completed = true;
                     break;
                 }
                 SteerEvent::Message(text) => messages.push(ChatMessage::User(text)),
@@ -129,6 +132,7 @@ pub fn run_headless(
             on_step(&usage);
             trace.record(usage);
             final_text = resp.text;
+            completed = true;
             break;
         }
 
@@ -190,6 +194,7 @@ pub fn run_headless(
             match event {
                 SteerEvent::Cancel => {
                     final_text = "[steered: cancelled]".into();
+                    completed = true;
                     break;
                 }
                 SteerEvent::Message(text) => messages.push(ChatMessage::User(text)),
@@ -203,5 +208,9 @@ pub fn run_headless(
         trace.append_jsonl(&default_path);
     }
 
-    Ok(RunResult { final_text, trace })
+    Ok(RunResult {
+        final_text,
+        trace,
+        hit_max_steps: !completed && opts.max_steps > 0,
+    })
 }
