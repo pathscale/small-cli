@@ -170,10 +170,23 @@ pub fn decode_bash(cmd: &str, mode: ToolMode) -> HijackDecision {
         return HijackDecision::Pass;
     }
 
-    // Block mode: reject shell file/search commands outright and teach the native tools.
+    // Block mode: reject shell file/search commands outright and teach the native tools
+    // (allowing narrow grep/rg across doc files like .md/.txt/.rst/.org/docs/).
     if mode == ToolMode::Block {
         let base = prog.rsplit('/').next().unwrap_or(prog);
-        if matches!(base, "grep" | "rg" | "sed" | "cat" | "head" | "find") {
+        let is_doc_search = matches!(base, "grep" | "rg")
+            && tokens.last().is_some_and(|t| {
+                let s = strip_quotes(t);
+                !is_broad_target(s)
+                    && (s.ends_with(".md")
+                        || s.ends_with(".txt")
+                        || s.ends_with(".rst")
+                        || s.ends_with(".org")
+                        || s == "docs"
+                        || s.starts_with("docs/")
+                        || s.contains("/docs/"))
+            });
+        if !is_doc_search && matches!(base, "grep" | "rg" | "sed" | "cat" | "head" | "find") {
             return HijackDecision::Block(format!(
                 "error: blocked `{base}` in block mode (use `agentcode text-search` for searches, `read` for files, `apply_patch` for edits)"
             ));
