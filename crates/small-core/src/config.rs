@@ -217,15 +217,36 @@ impl ProviderEndpoint {
                     0.25,
                     4.0,
                 ),
-                "subconscious" => (
-                    "https://api.subconscious.dev/v1",
-                    WireFormat::AnthropicMessages,
-                    "SUBCONSCIOUS_API_KEY",
-                    false,
-                    0.0,
-                    0.0,
-                    0.0,
-                ),
+                "subconscious" => {
+                    let m = model.to_ascii_lowercase();
+                    let is_marathon = m.contains("marathon");
+                    let (in_usd, cache_usd, out_usd) = if m.contains("inkling") {
+                        if is_marathon {
+                            (0.30, 0.03, 1.00)
+                        } else {
+                            (0.27, 0.03, 0.90)
+                        }
+                    } else if m.contains("1017") {
+                        if is_marathon {
+                            (0.30, 0.007, 1.20)
+                        } else {
+                            (0.27, 0.0063, 1.08)
+                        }
+                    } else if is_marathon {
+                        (0.30, 0.006, 1.20)
+                    } else {
+                        (0.27, 0.006, 1.08)
+                    };
+                    (
+                        "https://api.subconscious.dev/v1",
+                        WireFormat::AnthropicMessages,
+                        "SUBCONSCIOUS_API_KEY",
+                        false,
+                        in_usd,
+                        cache_usd,
+                        out_usd,
+                    )
+                }
                 "anthropic" => (
                     "https://api.anthropic.com/v1",
                     WireFormat::AnthropicMessages,
