@@ -5,6 +5,7 @@ extern crate alloc;
 pub mod agent;
 pub mod balance;
 pub mod config;
+pub mod hijack;
 pub mod http;
 pub mod patch;
 pub mod protocol;

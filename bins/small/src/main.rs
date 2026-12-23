@@ -2,6 +2,17 @@ mod tui;
 
 use small_core::agent::{run_headless, RunOptions};
 use small_core::config::{ProviderEndpoint, PruneConfig, ReasoningEffort};
+use small_core::hijack::ToolMode;
+
+fn parse_tool_mode(s: &str) -> Option<ToolMode> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "native" => Some(ToolMode::Native),
+        "hijack" => Some(ToolMode::Hijack),
+        "block" => Some(ToolMode::Block),
+        "passthrough" => Some(ToolMode::Passthrough),
+        _ => None,
+    }
+}
 
 fn print_usage() {
     eprintln!(
@@ -10,7 +21,8 @@ fn print_usage() {
            small-cli                                       Launch live TUI (when run on a TTY)\n  \
            small-cli -m <provider/model> [OPTIONS] <PROMPT...>\n  \
            small-cli tui [--balance-secs <N>] [--trace-jsonl <PATH>]\n  \
-           small-cli balance\n\n\
+           small-cli balance\n  \
+           small-cli steer [--steer-file <PATH>] <MESSAGE...>\n\n\
          Options:\n  \
            -m, --model <PROVIDER/MODEL>     Model spec (e.g. deepseek/deepseek-flash, subconscious/subconscious/deepseek-v4.1-flash-1214)\n  \
            --cwd <DIR>                      Workspace directory (default: current directory)\n  \
@@ -25,6 +37,12 @@ fn print_usage() {
            --timeout <SECS>                 Per-request HTTP timeout in seconds (default: 180)\n  \
            --trace-tokens                   Print per-step token trace to stderr\n  \
            --trace-jsonl <PATH>             Append session JSONL trace to PATH\n  \
+           --steer-file <PATH>              Mid-turn steering file (default: $SMALL_STEER_FILE or ~/.local/state/small-cli/steer.txt)\n  \
+           --tool-mode <MODE>               native | hijack | block | passthrough (default: hijack; env SMALL_TOOL_MODE)\n  \
+           --no-hijack                      Force passthrough tool mode (env SMALL_HIJACK=0)\n  \
+           --no-inject                      Omit the compact tool-hint prefix (env SMALL_INJECT=0)\n  \
+           --allow-dir <DIR>                Allow directory for search tools (repeatable; env SMALL_ALLOW_DIRS colon-separated)\n  \
+           --agentcode-bin <PATH>           Path to agentcode binary (env SMALL_AGENTCODE_BIN; default: agentcode on PATH)\n  \
            -p, --print                      Headless print mode (default)\n  \
            -h, --help                       Show this help\n  \
            -V, --version                    Show version\n\n\
@@ -32,6 +50,22 @@ fn print_usage() {
            defaults -> ~/.config/small-cli/config.json (prune / providers.<p> / models.<p>/<m>)\n  \
            -> env (SMALL_PRUNE, SMALL_PRUNE_KEEP, SMALL_PRUNE_CHUNK, SMALL_PRUNE_MIN_TOKENS) -> CLI flags"
     );
+}
+
+fn default_steer_file() -> String {
+    match std::env::var("HOME") {
+        Ok(home) if !home.is_empty() => format!("{home}/.local/state/small-cli/steer.txt"),
+        _ => ".small-cli-steer.txt".to_string(),
+    }
+}
+
+fn write_steer_file(path: &str, message: &str) -> std::io::Result<()> {
+    if let Some(parent) = std::path::Path::new(path).parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    std::fs::write(path, message)
 }
 
 fn main() {
@@ -47,6 +81,38 @@ fn main() {
 
     if raw_args[0] == "balance" {
         tui::print_balance_once();
+        std::process::exit(0);
+    }
+    if raw_args[0] == "steer" {
+        let mut steer_path: Option<String> = std::env::var("SMALL_STEER_FILE").ok();
+        let mut parts: Vec<String> = Vec::new();
+        let mut k = 1;
+        while k < raw_args.len() {
+            match raw_args[k].as_str() {
+                "--steer-file" => {
+                    k += 1;
+                    if let Some(v) = raw_args.get(k) {
+                        steer_path = Some(v.clone());
+                    }
+                    k += 1;
+                }
+                other => {
+                    parts.push(other.to_string());
+                    k += 1;
+                }
+            }
+        }
+        let path = steer_path.unwrap_or_else(default_steer_file);
+        let message = parts.join(" ");
+        if message.trim().is_empty() {
+            eprintln!("small: error: steer message is required");
+            std::process::exit(2);
+        }
+        if let Err(err) = write_steer_file(&path, &message) {
+            eprintln!("small: error: failed to write steer file {path}: {err}");
+            std::process::exit(1);
+        }
+        eprintln!("[steer] wrote to {path}");
         std::process::exit(0);
     }
     if raw_args[0] == "tui" {
@@ -87,6 +153,24 @@ fn main() {
     let mut timeout_secs: Option<u64> = None;
     let mut trace_tokens = false;
     let mut trace_jsonl: Option<String> = None;
+    let mut steer_file: Option<String> = std::env::var("SMALL_STEER_FILE").ok();
+    let mut tool_mode: ToolMode = std::env::var("SMALL_TOOL_MODE")
+        .ok()
+        .and_then(|s| parse_tool_mode(&s))
+        .unwrap_or(ToolMode::Hijack);
+    if std::env::var("SMALL_HIJACK").ok().as_deref() == Some("0") {
+        tool_mode = ToolMode::Passthrough;
+    }
+    let mut inject_hints = std::env::var("SMALL_INJECT").ok().as_deref() != Some("0");
+    let mut allow_dirs: Vec<String> = std::env::var("SMALL_ALLOW_DIRS")
+        .map(|s| {
+            s.split(':')
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
     let mut prompt_parts: Vec<String> = Vec::new();
 
     let mut i = 0;
@@ -182,6 +266,50 @@ fn main() {
                 trace_jsonl = raw_args.get(i).cloned();
                 i += 1;
             }
+            "--steer-file" => {
+                i += 1;
+                steer_file = raw_args.get(i).cloned();
+                i += 1;
+            }
+            "--tool-mode" => {
+                i += 1;
+                match raw_args.get(i).and_then(|s| parse_tool_mode(s)) {
+                    Some(m) => tool_mode = m,
+                    None => {
+                        eprintln!(
+                            "small: error: --tool-mode expects native | hijack | passthrough"
+                        );
+                        std::process::exit(2);
+                    }
+                }
+                i += 1;
+            }
+            "--no-hijack" => {
+                tool_mode = ToolMode::Passthrough;
+                i += 1;
+            }
+            "--no-inject" => {
+                inject_hints = false;
+                i += 1;
+            }
+            "--allow-dir" => {
+                i += 1;
+                if let Some(v) = raw_args.get(i) {
+                    if !v.trim().is_empty() {
+                        allow_dirs.push(v.trim().to_string());
+                    }
+                }
+                i += 1;
+            }
+            "--agentcode-bin" => {
+                i += 1;
+                if let Some(v) = raw_args.get(i) {
+                    if !v.trim().is_empty() {
+                        std::env::set_var("SMALL_AGENTCODE_BIN", v.trim());
+                    }
+                }
+                i += 1;
+            }
             arg => {
                 prompt_parts.push(arg.to_string());
                 i += 1;
@@ -233,6 +361,10 @@ fn main() {
         reasoning_effort: effort,
         timeout_secs,
         trace_jsonl,
+        steer_file,
+        tool_mode,
+        inject_hints,
+        allow_dirs,
     };
 
     match run_headless(&endpoint, &prompt, &opts, |step| {
