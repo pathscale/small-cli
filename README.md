@@ -14,13 +14,30 @@ Interactive TUI coding agents often carry a 10K to 15K token fixed overhead per 
 - **Built-in token & cost tracing**: prints a compact `[small-trace]` summary on stderr on every run, with optional `--trace-tokens` per-step stderr logging and `--trace-jsonl <path>`.
 - **Zero heavyweight runtime dependencies**: no `tokio`, no `reqwest`, no `openssl`, no embedded web server.
 
-## Building
+## Installation
+
+### From crates.io (recommended)
 
 ```sh
-cargo build --release
+cargo install small-cli
 ```
 
-Binary lands at `target/release/small`.
+This installs the `small` binary to `~/.cargo/bin/small`.
+
+### From GitHub
+
+```sh
+cargo install --git https://github.com/pathscale/small-cli small-cli
+```
+
+### From source
+
+```sh
+git clone https://github.com/pathscale/small-cli
+cd small-cli
+cargo build --release
+cp target/release/small ~/.local/bin/small
+```
 
 ## Usage
 
