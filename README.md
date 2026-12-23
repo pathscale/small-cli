@@ -59,8 +59,15 @@ small-cli -m deepseek/deepseek-flash \
   "Migrate foo.rs into bar/foo.rs and verify compilation."
 ```
 
+Watch live provider balances (DeepSeek + Subconscious), token usage, KV cache hit rates, and recent runs:
+
+```sh
+small-cli tui
+small-cli balance
+```
+
 ## Credits & License
 
-- Inspired by the CLI workflow, provider conventions, and `apply_patch` ergonomics of [blankeos/crabcode](https://github.com/blankeos/crabcode) (MIT License).
+- Inspired by the CLI workflow, provider conventions, and `apply_patch` ergonomics of [blankeos/crabcode](https://github.com/blankeos/crabcode) (MIT License) and the usage/quota telemetry of [subconscious-systems/subconscious](https://github.com/subconscious-systems/subconscious).
 - Built using PathScale's `no_std` networking and runtime stack (`ekostd`, `nagoya`, `nago-http`, `nago-rustls`, `ps-rustcrypto`), following the house-style architecture of [pathscale/agy-swap-rs](https://github.com/pathscale/agy-swap-rs) and [pathscale/agencyproxy](https://github.com/pathscale/agencyproxy).
 - Dual-licensed under MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`).

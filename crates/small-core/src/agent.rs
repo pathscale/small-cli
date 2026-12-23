@@ -102,6 +102,8 @@ pub fn run_headless(
 
     if let Some(ref path) = opts.trace_jsonl {
         trace.append_jsonl(path);
+    } else if let Some(default_path) = crate::trace::default_trace_jsonl_path() {
+        trace.append_jsonl(&default_path);
     }
 
     Ok(RunResult { final_text, trace })

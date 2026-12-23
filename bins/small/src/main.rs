@@ -1,10 +1,15 @@
+mod tui;
+
 use small_core::agent::{run_headless, RunOptions};
 use small_core::config::{ProviderEndpoint, ReasoningEffort};
 
 fn print_usage() {
     eprintln!(
-        "small-cli 0.1.1 - ultra-lean, low-token headless coding subagent CLI\n\n\
-         Usage:\n  small-cli -m <provider/model> [OPTIONS] <PROMPT...>\n\n\
+        "small-cli 0.2.0 - ultra-lean, low-token headless coding subagent CLI\n\n\
+         Usage:\n  \
+           small-cli -m <provider/model> [OPTIONS] <PROMPT...>\n  \
+           small-cli tui [--refresh <SECS>] [--trace-jsonl <PATH>]\n  \
+           small-cli balance\n\n\
          Options:\n  \
            -m, --model <PROVIDER/MODEL>     Model spec (e.g. deepseek/deepseek-flash, subconscious/subconscious/deepseek-v4.1-flash-1214)\n  \
            --cwd <DIR>                      Workspace directory (default: current directory)\n  \
@@ -29,6 +34,35 @@ fn main() {
         std::process::exit(2);
     }
 
+    if raw_args[0] == "balance" {
+        tui::print_balance_once();
+        std::process::exit(0);
+    }
+    if raw_args[0] == "tui" {
+        let mut refresh_secs: u64 = 2;
+        let mut trace_jsonl: Option<String> = None;
+        let mut j = 1;
+        while j < raw_args.len() {
+            match raw_args[j].as_str() {
+                "--refresh" => {
+                    j += 1;
+                    if let Some(v) = raw_args.get(j).and_then(|s| s.parse().ok()) {
+                        refresh_secs = v;
+                    }
+                    j += 1;
+                }
+                "--trace-jsonl" => {
+                    j += 1;
+                    trace_jsonl = raw_args.get(j).cloned();
+                    j += 1;
+                }
+                _ => j += 1,
+            }
+        }
+        tui::run_tui(refresh_secs, trace_jsonl.as_deref());
+        std::process::exit(0);
+    }
+
     let mut model: Option<String> = std::env::var("SMALL_MODEL").ok();
     let mut cwd: Option<String> = None;
     let mut max_steps: usize = 24;
@@ -49,7 +83,7 @@ fn main() {
                 std::process::exit(0);
             }
             "-V" | "--version" => {
-                println!("small-cli 0.1.1");
+                println!("small-cli 0.2.0");
                 std::process::exit(0);
             }
             "-p" | "--print" | "--yolo" | "--dangerously-skip-permissions" => {

@@ -50,6 +50,23 @@ impl HttpClient {
         })
     }
 
+    pub fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<HttpResponse> {
+        let mut all_headers: Vec<(&str, &str)> = Vec::with_capacity(headers.len() + 2);
+        for &(k, v) in headers {
+            all_headers.push((k, v));
+        }
+        all_headers.push(("Accept", "application/json"));
+        all_headers.push(("User-Agent", "small-cli/0.2.0"));
+
+        let resp = nagoya::block_on(self.client.send("GET", url, &all_headers, None))
+            .map_err(|e| Error::Network(e.to_string()))?;
+
+        Ok(HttpResponse {
+            status: resp.status,
+            body: resp.body,
+        })
+    }
+
     pub fn post_json(
         &self,
         url: &str,

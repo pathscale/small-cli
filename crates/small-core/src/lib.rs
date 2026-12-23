@@ -3,6 +3,7 @@
 extern crate alloc;
 
 pub mod agent;
+pub mod balance;
 pub mod config;
 pub mod http;
 pub mod patch;
