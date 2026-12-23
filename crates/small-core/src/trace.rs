@@ -24,6 +24,8 @@ pub struct StepUsage {
     pub tool_calls: usize,
     pub pruned_tool_outputs: usize,
     pub elapsed_ms: u64,
+    #[serde(default)]
+    pub tool_elapsed_ms: u64,
     pub est_cost_usd: f64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_outputs: Vec<ToolOutputStat>,
@@ -40,6 +42,8 @@ pub struct SessionTrace {
     pub total_tokens: u64,
     pub total_tool_calls: usize,
     pub total_elapsed_ms: u64,
+    #[serde(default)]
+    pub total_tool_elapsed_ms: u64,
     pub total_cost_usd: f64,
 }
 
@@ -90,13 +94,35 @@ impl SessionTrace {
         self.total_tokens += usage.total_tokens;
         self.total_tool_calls += usage.tool_calls;
         self.total_elapsed_ms += usage.elapsed_ms;
+        self.total_tool_elapsed_ms += usage.tool_elapsed_ms;
         self.total_cost_usd += usage.est_cost_usd;
         self.steps.push(usage);
     }
 
+    pub fn output_tps(&self) -> f64 {
+        if self.total_elapsed_ms > 0 {
+            self.total_output_tokens as f64 / (self.total_elapsed_ms as f64 / 1000.0)
+        } else {
+            0.0
+        }
+    }
+
+    pub fn cache_hit_pct(&self) -> f64 {
+        if self.total_input_tokens > 0 {
+            let denom = if self.total_cache_read_tokens > self.total_input_tokens {
+                self.total_input_tokens + self.total_cache_read_tokens
+            } else {
+                self.total_input_tokens
+            };
+            (self.total_cache_read_tokens as f64 / denom as f64) * 100.0
+        } else {
+            0.0
+        }
+    }
+
     pub fn summary_line(&self) -> String {
         format!(
-            "[small-trace] model={}/{} steps={} tool_calls={} input={} cache_read={} output={} total={} cost=${:.5} elapsed_ms={}",
+            "[small-trace] model={}/{} steps={} tool_calls={} input={} cache_read={} output={} total={} cost=${:.5} elapsed_ms={} cache_pct={:.0}% tps={:.1} tool_ms={}",
             self.provider,
             self.model,
             self.steps.len(),
@@ -107,6 +133,9 @@ impl SessionTrace {
             self.total_tokens,
             self.total_cost_usd,
             self.total_elapsed_ms,
+            self.cache_hit_pct(),
+            self.output_tps(),
+            self.total_tool_elapsed_ms,
         )
     }
 

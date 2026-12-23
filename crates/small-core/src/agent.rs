@@ -132,6 +132,7 @@ pub fn run_headless(
                 tool_calls: 0,
                 pruned_tool_outputs: pruned,
                 elapsed_ms,
+                tool_elapsed_ms: 0,
                 est_cost_usd: est_cost,
                 tool_outputs: alloc::vec::Vec::new(),
             };
@@ -153,6 +154,7 @@ pub fn run_headless(
         let tool_timeout = opts.timeout_secs.unwrap_or(60);
         let mut step_budget = max_step_tool_bytes();
         let mut stats = alloc::vec::Vec::with_capacity(tool_call_count);
+        let t_tools = eko::time::Instant::now();
         for (idx, tc) in calls.into_iter().enumerate() {
             let call_idx = idx + 1;
             let raw = execute_tool_raw(
@@ -181,6 +183,7 @@ pub fn run_headless(
                 output: kept,
             });
         }
+        let tool_elapsed_ms = t_tools.elapsed().as_millis() as u64;
 
         let usage = StepUsage {
             step,
@@ -191,6 +194,7 @@ pub fn run_headless(
             tool_calls: tool_call_count,
             pruned_tool_outputs: pruned,
             elapsed_ms,
+            tool_elapsed_ms,
             est_cost_usd: est_cost,
             tool_outputs: stats,
         };

@@ -259,26 +259,34 @@ fn render_dashboard(
     let mut sum_out = 0u64;
     let mut sum_cost = 0.0f64;
     let mut sum_calls = 0usize;
+    let mut sum_ms = 0u64;
     for t in traces {
         sum_in += t.total_input_tokens;
         sum_cache += t.total_cache_read_tokens;
         sum_out += t.total_output_tokens;
         sum_cost += t.total_cost_usd;
         sum_calls += t.total_tool_calls;
+        sum_ms += t.total_elapsed_ms;
     }
     let cache_pct = if sum_in > 0 {
         (sum_cache as f64 / sum_in as f64) * 100.0
     } else {
         0.0
     };
+    let avg_tps = if sum_ms > 0 {
+        sum_out as f64 / (sum_ms as f64 / 1000.0)
+    } else {
+        0.0
+    };
     let runs_title = format!(
-        " Recent Runs ({})  in={} cache={:.0}% out={} tools={} cost=${:.4} ",
+        " Recent Runs ({})  in={} cache={:.0}% out={} tools={} cost=${:.4} avg_tps={:.1} ",
         traces.len(),
         fmt_tokens(sum_in),
         cache_pct,
         fmt_tokens(sum_out),
         sum_calls,
-        sum_cost
+        sum_cost,
+        avg_tps
     );
     surf.put_str(2, runs_y, w.saturating_sub(4), &runs_title, st_bold);
 
@@ -295,8 +303,8 @@ fn render_dashboard(
     }
 
     let header = format!(
-        "{:<28} {:>5} {:>5} {:>8} {:>6} {:>7} {:>8} {:>7}",
-        "MODEL", "STEPS", "TOOLS", "INPUT", "CACHE", "OUTPUT", "COST", "TIME"
+        "{:<28} {:>5} {:>5} {:>8} {:>6} {:>7} {:>8} {:>7} {:>8}",
+        "MODEL", "STEPS", "TOOLS", "INPUT", "CACHE", "OUTPUT", "COST", "TIME", "TPS"
     );
     surf.put_str(2, ry, inner_w, &header, st_dim);
     ry += 1;
@@ -322,7 +330,7 @@ fn render_dashboard(
             0.0
         };
         let row = format!(
-            "{:<28} {:>5} {:>5} {:>8} {:>5.0}% {:>7} {:>8} {:>6.1}s",
+            "{:<28} {:>5} {:>5} {:>8} {:>5.0}% {:>7} {:>8} {:>6.1}s {:>8}",
             short_model,
             t.steps.len(),
             t.total_tool_calls,
@@ -331,6 +339,7 @@ fn render_dashboard(
             fmt_tokens(t.total_output_tokens),
             format!("${:.4}", t.total_cost_usd),
             t.total_elapsed_ms as f64 / 1000.0,
+            format!("{:.0}t/s", t.output_tps()),
         );
         surf.put_str(2, ry, inner_w, &row, st_normal);
         ry += 1;

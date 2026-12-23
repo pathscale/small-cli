@@ -415,8 +415,18 @@ fn main() {
 
     match run_headless(&endpoint, &prompt, &opts, |step| {
         if trace_tokens {
+            let cache_pct = if step.input_tokens > 0 {
+                (step.cache_read_tokens as f64 / step.input_tokens as f64) * 100.0
+            } else {
+                0.0
+            };
+            let tps = if step.elapsed_ms > 0 {
+                step.output_tokens as f64 / (step.elapsed_ms as f64 / 1000.0)
+            } else {
+                0.0
+            };
             eprintln!(
-                "[small-step] step={} in={} cache={} out={} tools={} pruned={} ms={} cost=${:.5}",
+                "[small-step] step={} in={} cache={} out={} tools={} pruned={} ms={} cost=${:.5} cache%={:.0}% tps={:.1} tool_ms={}",
                 step.step,
                 step.input_tokens,
                 step.cache_read_tokens,
@@ -424,7 +434,10 @@ fn main() {
                 step.tool_calls,
                 step.pruned_tool_outputs,
                 step.elapsed_ms,
-                step.est_cost_usd
+                step.est_cost_usd,
+                cache_pct,
+                tps,
+                step.tool_elapsed_ms
             );
         }
     }) {
