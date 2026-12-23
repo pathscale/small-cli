@@ -3,14 +3,49 @@
 
 use alloc::format;
 use alloc::string::{String, ToString};
-use alloc::vec;
 use alloc::vec::Vec;
 use serde_json::{json, Value};
 
 use crate::hijack::{check_path_scope, decode_bash, HijackDecision, ToolMode};
 use crate::patch::{apply_patch, resolve_path};
 
-const MAX_TOOL_OUTPUT_BYTES: usize = 12_000;
+pub const MAX_TOOL_OUTPUT_BYTES: usize = 8_000;
+pub const MAX_STEP_TOOL_OUTPUT_BYTES: usize = 16_000;
+
+/// Truncate `raw` to `max_bytes` and tee the full output to
+/// `$HOME/.local/state/small-cli/tool-out/s{step}-c{call_idx}.txt`.
+/// Returns `(kept, raw_len, teed_path)`.
+pub fn cap_and_tee_output(
+    raw: String,
+    max_bytes: usize,
+    step: usize,
+    call_idx: usize,
+) -> (String, usize, Option<String>) {
+    let raw_len = raw.len();
+    if raw_len <= max_bytes {
+        return (raw, raw_len, None);
+    }
+    let mut head = max_bytes;
+    while head > 0 && !raw.is_char_boundary(head) {
+        head -= 1;
+    }
+    let dropped = raw_len - head;
+    if let Some(home) = eko::env::var("HOME") {
+        let dir = format!("{home}/.local/state/small-cli/tool-out");
+        let path = format!("{dir}/s{step}-c{call_idx}.txt");
+        if eko::file::create_dir_all(&dir).is_ok()
+            && eko::file::write(&path, raw.as_bytes()).is_ok()
+        {
+            let kept = format!(
+                "{}\n... [truncated {dropped} bytes; full output: {path}]",
+                &raw[..head]
+            );
+            return (kept, raw_len, Some(path));
+        }
+    }
+    let kept = format!("{}\n... [truncated {dropped} bytes]", &raw[..head]);
+    (kept, raw_len, None)
+}
 
 pub fn openai_tool_schemas() -> Value {
     json!([
@@ -136,6 +171,18 @@ pub fn execute_tool(
     mode: ToolMode,
     allow_dirs: &[String],
 ) -> String {
+    execute_tool_raw(cwd, name, args, timeout_secs, mode, allow_dirs)
+}
+
+/// Execute a tool and return its raw, untruncated output.
+pub fn execute_tool_raw(
+    cwd: &str,
+    name: &str,
+    args: &Value,
+    timeout_secs: u64,
+    mode: ToolMode,
+    allow_dirs: &[String],
+) -> String {
     let raw = match name {
         "read" => tool_read(cwd, args, mode, allow_dirs),
         "bash" => tool_bash(cwd, args, timeout_secs, mode, allow_dirs),
@@ -143,7 +190,7 @@ pub fn execute_tool(
         "grep" => tool_grep(cwd, args, timeout_secs, mode, allow_dirs),
         other => format!("error: unknown tool '{other}'"),
     };
-    truncate_output(raw, MAX_TOOL_OUTPUT_BYTES)
+    raw
 }
 
 fn tool_read(cwd: &str, args: &Value, mode: ToolMode, allow_dirs: &[String]) -> String {
@@ -402,111 +449,4 @@ fn is_literal_pattern(pat: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
 }
 
-fn strip_quotes(s: &str) -> &str {
-    let b = s.as_bytes();
-    if b.len() >= 2
-        && ((b[0] == b'"' && b[b.len() - 1] == b'"') || (b[0] == b'\'' && b[b.len() - 1] == b'\''))
-    {
-        &s[1..s.len() - 1]
-    } else {
-        s
-    }
-}
-
-fn has_shell_operator(cmd: &str) -> bool {
-    cmd.contains('|')
-        || cmd.contains('>')
-        || cmd.contains('<')
-        || cmd.contains(';')
-        || cmd.contains('&')
-        || cmd.contains('`')
-        || cmd.contains("$(")
-        || cmd.contains('\n')
-}
-
-/// Reject shell forms that bypass the scoped tools (recursive grep, in-place
-/// sed, and broad find/rg sweeps over the whole tree).
-fn blocked_bash_reason(cmd: &str) -> Option<String> {
-    let tokens: Vec<&str> = cmd.split_whitespace().collect();
-    let mut uses_find = false;
-    let mut uses_rg = false;
-    for (i, tok) in tokens.iter().enumerate() {
-        let word = strip_quotes(tok);
-        if word == "find" || word.ends_with("/find") {
-            uses_find = true;
-        }
-        if word == "rg" || word.ends_with("/rg") {
-            uses_rg = true;
-        }
-        if word == "grep" || word.ends_with("/grep") {
-            for flag in tokens.iter().skip(i + 1) {
-                let f = strip_quotes(flag);
-                if !f.starts_with('-') {
-                    break;
-                }
-                if f == "--recursive" || (!f.starts_with("--") && (f.contains('r') || f.contains('R')))
-                {
-                    return Some(
-                        "recursive grep (grep -r/-R/--recursive) is blocked; use the grep tool with a scoped src/ subdir or a single file"
-                            .to_string(),
-                    );
-                }
-            }
-        }
-        if word == "sed" || word.ends_with("/sed") {
-            for flag in tokens.iter().skip(i + 1) {
-                let f = strip_quotes(flag);
-                if !f.starts_with('-') {
-                    break;
-                }
-                if f == "--in-place" || (!f.starts_with("--") && f.contains('i')) {
-                    return Some(
-                        "in-place sed (sed -i) is blocked; use the apply_patch tool".to_string(),
-                    );
-                }
-            }
-        }
-    }
-    if uses_find || uses_rg {
-        let kind = if uses_find { "find" } else { "rg" };
-        for tok in tokens.iter() {
-            let t = strip_quotes(tok);
-            let n = t.trim_end_matches('/');
-            let broad = matches!(t, "." | "./" | "/" | "~" | "~/code" | "target" | "node_modules")
-                || matches!(n, "." | ".." | "~" | "~/code" | "target" | "node_modules");
-            if broad {
-                return Some(format!(
-                    "broad {kind} target '{t}' is blocked; scope to a src/ subdir or a single file (for example 'crates/foo/src')"
-                ));
-            }
-        }
-    }
-    None
-}
-
-fn truncate_output(s: String, max_bytes: usize) -> String {
-    if s.len() <= max_bytes {
-        return s;
-    }
-    let head = max_bytes * 2 / 3;
-    let tail = max_bytes - head;
-    let mut h = head;
-    while h > 0 && !s.is_char_boundary(h) {
-        h -= 1;
-    }
-    let mut t = s.len().saturating_sub(tail);
-    while t < s.len() && !s.is_char_boundary(t) {
-        t += 1;
-    }
-    format!(
-        "{}\n... [truncated {} bytes] ...\n{}",
-        &s[..h],
-        s.len().saturating_sub(h + (s.len() - t)),
-        &s[t..]
-    )
-}
-
-#[allow(dead_code)]
-fn _unused_vec() -> Vec<u8> {
-    vec![]
-}
+// (dead helpers removed: strip_quotes, has_shell_operator, blocked_bash_reason)

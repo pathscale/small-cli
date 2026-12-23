@@ -6,6 +6,15 @@ use alloc::vec::Vec;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ToolOutputStat {
+    pub name: String,
+    pub raw_bytes: usize,
+    pub kept_bytes: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub teed_to: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct StepUsage {
     pub step: usize,
     pub input_tokens: u64,
@@ -16,6 +25,8 @@ pub struct StepUsage {
     pub pruned_tool_outputs: usize,
     pub elapsed_ms: u64,
     pub est_cost_usd: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_outputs: Vec<ToolOutputStat>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

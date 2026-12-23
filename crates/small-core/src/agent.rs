@@ -7,8 +7,10 @@ use alloc::vec;
 use crate::config::{ProviderEndpoint, PruneConfig, ReasoningEffort};
 use crate::http::HttpClient;
 use crate::protocol::{call_model, ChatMessage};
-use crate::tools::execute_tool;
-use crate::trace::{SessionTrace, StepUsage};
+use crate::tools::{
+    cap_and_tee_output, execute_tool_raw, MAX_STEP_TOOL_OUTPUT_BYTES, MAX_TOOL_OUTPUT_BYTES,
+};
+use crate::trace::{SessionTrace, StepUsage, ToolOutputStat};
 use crate::Result;
 
 const INJECT_PREFIX: &str = "AC: `agentcode text-search --path <dir> --query <q> --mode exact|contains|prefix --occurrences-plain --limit 80` (no grep -r/broad find); `read` (no sed/cat); `apply_patch` (no sed -i).\nPS/0.2: `@model!(k:v) limit(k:v) else @fb`, `@file:path`, `/skill`; honor or report `requested->applied` (no silent drop/sub).\n";
@@ -61,6 +63,13 @@ fn take_steer(steer_file: Option<&str>) -> Option<SteerEvent> {
     Some(SteerEvent::Message(format!("[steer] {text}")))
 }
 
+fn max_step_tool_bytes() -> usize {
+    eko::env::var("SMALL_MAX_STEP_BYTES")
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(MAX_STEP_TOOL_OUTPUT_BYTES)
+}
+
 pub fn run_headless(
     endpoint: &ProviderEndpoint,
     prompt: &str,
@@ -104,26 +113,27 @@ pub fn run_headless(
             resp.cache_read_tokens,
             resp.output_tokens,
         );
-        let usage = StepUsage {
-            step,
-            input_tokens: resp.input_tokens,
-            cache_read_tokens: resp.cache_read_tokens,
-            output_tokens: resp.output_tokens,
-            total_tokens: resp.total_tokens,
-            tool_calls: resp.tool_calls.len(),
-            pruned_tool_outputs: pruned,
-            elapsed_ms,
-            est_cost_usd: est_cost,
-        };
-        on_step(&usage);
-        trace.record(usage);
-
         if resp.tool_calls.is_empty() {
+            let usage = StepUsage {
+                step,
+                input_tokens: resp.input_tokens,
+                cache_read_tokens: resp.cache_read_tokens,
+                output_tokens: resp.output_tokens,
+                total_tokens: resp.total_tokens,
+                tool_calls: 0,
+                pruned_tool_outputs: pruned,
+                elapsed_ms,
+                est_cost_usd: est_cost,
+                tool_outputs: alloc::vec::Vec::new(),
+            };
+            on_step(&usage);
+            trace.record(usage);
             final_text = resp.text;
             break;
         }
 
         let calls = resp.tool_calls.clone();
+        let tool_call_count = calls.len();
         messages.push(ChatMessage::Assistant {
             text: resp.text,
             reasoning_content: resp.reasoning_content,
@@ -131,8 +141,11 @@ pub fn run_headless(
         });
 
         let tool_timeout = opts.timeout_secs.unwrap_or(60);
-        for tc in calls {
-            let output = execute_tool(
+        let mut step_budget = max_step_tool_bytes();
+        let mut stats = alloc::vec::Vec::with_capacity(tool_call_count);
+        for (idx, tc) in calls.into_iter().enumerate() {
+            let call_idx = idx + 1;
+            let raw = execute_tool_raw(
                 &opts.cwd,
                 &tc.name,
                 &tc.arguments,
@@ -140,12 +153,38 @@ pub fn run_headless(
                 opts.tool_mode,
                 &opts.allow_dirs,
             );
+            let per_call = MAX_TOOL_OUTPUT_BYTES.min(step_budget);
+            let (kept, raw_bytes, teed_to) =
+                cap_and_tee_output(raw, per_call, step, call_idx);
+            let kept_bytes = kept.len();
+            step_budget = step_budget.saturating_sub(kept_bytes);
+            stats.push(ToolOutputStat {
+                name: tc.name.clone(),
+                raw_bytes,
+                kept_bytes,
+                teed_to,
+            });
             messages.push(ChatMessage::ToolResult {
                 call_id: tc.id,
                 name: tc.name,
-                output,
+                output: kept,
             });
         }
+
+        let usage = StepUsage {
+            step,
+            input_tokens: resp.input_tokens,
+            cache_read_tokens: resp.cache_read_tokens,
+            output_tokens: resp.output_tokens,
+            total_tokens: resp.total_tokens,
+            tool_calls: tool_call_count,
+            pruned_tool_outputs: pruned,
+            elapsed_ms,
+            est_cost_usd: est_cost,
+            tool_outputs: stats,
+        };
+        on_step(&usage);
+        trace.record(usage);
 
         if let Some(event) = take_steer(opts.steer_file.as_deref()) {
             match event {
