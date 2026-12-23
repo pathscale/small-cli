@@ -7,7 +7,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use serde_json::{json, Value};
 
-use crate::config::{ProviderEndpoint, ReasoningEffort, WireFormat};
+use crate::config::{ProviderEndpoint, PruneConfig, ReasoningEffort, WireFormat};
 use crate::http::HttpClient;
 use crate::tools::{anthropic_tool_schemas, openai_tool_schemas};
 use crate::{Error, Result};
@@ -46,17 +46,45 @@ pub struct TurnResponse {
     pub total_tokens: u64,
 }
 
+fn compute_prune_up_to(messages: &[ChatMessage], prune: PruneConfig) -> usize {
+    if !prune.enabled {
+        return 0;
+    }
+    if prune.min_tokens > 0 {
+        let est_chars: usize = messages
+            .iter()
+            .map(|m| match m {
+                ChatMessage::System(s) | ChatMessage::User(s) => s.len(),
+                ChatMessage::Assistant { text, reasoning_content, .. } => {
+                    text.len() + reasoning_content.as_ref().map_or(0, String::len)
+                }
+                ChatMessage::ToolResult { output, .. } => output.len(),
+            })
+            .sum();
+        let est_tokens = est_chars / 4;
+        if est_tokens < prune.min_tokens {
+            return 0;
+        }
+    }
+    let total_tool_results = messages
+        .iter()
+        .filter(|m| matches!(m, ChatMessage::ToolResult { .. }))
+        .count();
+    let chunk = prune.chunk_size.max(1);
+    (total_tool_results.saturating_sub(prune.keep_recent) / chunk) * chunk
+}
+
 pub fn call_model(
     http: &HttpClient,
     endpoint: &ProviderEndpoint,
     messages: &[ChatMessage],
     effort: Option<ReasoningEffort>,
-    prune_keep_recent: usize,
+    prune: PruneConfig,
 ) -> Result<(TurnResponse, usize)> {
     match endpoint.wire {
-        WireFormat::OpenAiChat => call_openai_chat(http, endpoint, messages, effort, prune_keep_recent),
+        WireFormat::OpenAiChat => call_openai_chat(http, endpoint, messages, effort, prune),
         WireFormat::AnthropicMessages => {
-            call_anthropic_messages(http, endpoint, messages, effort, prune_keep_recent)
+            call_anthropic_messages(http, endpoint, messages, effort, prune)
         }
     }
 }
@@ -66,14 +94,9 @@ fn call_openai_chat(
     endpoint: &ProviderEndpoint,
     messages: &[ChatMessage],
     effort: Option<ReasoningEffort>,
-    prune_keep_recent: usize,
+    prune: PruneConfig,
 ) -> Result<(TurnResponse, usize)> {
-    let total_tool_results = messages
-        .iter()
-        .filter(|m| matches!(m, ChatMessage::ToolResult { .. }))
-        .count();
-    // Prune in stable 8-item chunks so the prompt prefix stays immutable for KV caching.
-    let prune_up_to = (total_tool_results.saturating_sub(prune_keep_recent) / 8) * 8;
+    let prune_up_to = compute_prune_up_to(messages, prune);
     let mut seen_tool_results = 0usize;
     let mut pruned_count = 0usize;
     let mut serialized = Vec::with_capacity(messages.len());
@@ -261,14 +284,9 @@ fn call_anthropic_messages(
     endpoint: &ProviderEndpoint,
     messages: &[ChatMessage],
     _effort: Option<ReasoningEffort>,
-    prune_keep_recent: usize,
+    prune: PruneConfig,
 ) -> Result<(TurnResponse, usize)> {
-    let total_tool_results = messages
-        .iter()
-        .filter(|m| matches!(m, ChatMessage::ToolResult { .. }))
-        .count();
-    // Prune in stable 8-item chunks so the prompt prefix stays immutable for KV caching.
-    let prune_up_to = (total_tool_results.saturating_sub(prune_keep_recent) / 8) * 8;
+    let prune_up_to = compute_prune_up_to(messages, prune);
     let mut seen_tool_results = 0usize;
     let mut pruned_count = 0usize;
     let mut system_text = String::new();

@@ -4,7 +4,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
 
-use crate::config::{ProviderEndpoint, ReasoningEffort};
+use crate::config::{ProviderEndpoint, PruneConfig, ReasoningEffort};
 use crate::http::HttpClient;
 use crate::protocol::{call_model, ChatMessage};
 use crate::tools::execute_tool;
@@ -22,7 +22,7 @@ You are small-cli, a lean headless coding subagent. Minimize turns and tokens:
 pub struct RunOptions {
     pub cwd: String,
     pub max_steps: usize,
-    pub prune_keep_recent: usize,
+    pub prune: PruneConfig,
     pub reasoning_effort: Option<ReasoningEffort>,
     pub timeout_secs: Option<u64>,
     pub trace_jsonl: Option<String>,
@@ -56,7 +56,7 @@ pub fn run_headless(
             endpoint,
             &messages,
             opts.reasoning_effort,
-            opts.prune_keep_recent,
+            opts.prune,
         )?;
         let elapsed_ms = t0.elapsed().as_millis() as u64;
         let est_cost = endpoint.estimate_cost_usd(

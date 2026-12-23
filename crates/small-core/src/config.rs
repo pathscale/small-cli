@@ -39,6 +39,133 @@ impl ReasoningEffort {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PruneConfig {
+    /// Whether stale tool-output pruning is enabled.
+    pub enabled: bool,
+    /// Number of most-recent tool outputs to keep verbatim.
+    pub keep_recent: usize,
+    /// Prune in stable chunks of this many tool outputs to preserve KV cache prefix stability.
+    pub chunk_size: usize,
+    /// Only trigger pruning once estimated prompt tokens reach this threshold (0 = always count-based).
+    pub min_tokens: usize,
+}
+
+impl Default for PruneConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            keep_recent: 6,
+            chunk_size: 16,
+            min_tokens: 64_000,
+        }
+    }
+}
+
+impl PruneConfig {
+    /// Resolve prune settings with precedence:
+    /// built-in defaults < `~/.config/small-cli/config.json` (global -> provider -> provider/model)
+    /// < env vars (`SMALL_PRUNE`, `SMALL_PRUNE_KEEP`, `SMALL_PRUNE_CHUNK`, `SMALL_PRUNE_MIN_TOKENS`)
+    /// < explicit CLI overrides.
+    pub fn resolve(
+        provider: &str,
+        model: &str,
+        cli_enabled: Option<bool>,
+        cli_keep_recent: Option<usize>,
+        cli_chunk_size: Option<usize>,
+        cli_min_tokens: Option<usize>,
+    ) -> Self {
+        let mut cfg = Self::default();
+
+        if let Some(root) = load_local_config_json() {
+            if let Some(obj) = root.get("prune").and_then(Value::as_object) {
+                cfg.apply_json_object(obj);
+            }
+            if let Some(obj) = root
+                .get("providers")
+                .and_then(|p| p.get(provider))
+                .and_then(Value::as_object)
+            {
+                cfg.apply_json_object(obj);
+                if let Some(sub) = obj.get("prune").and_then(Value::as_object) {
+                    cfg.apply_json_object(sub);
+                }
+            }
+            let full_key = format!("{provider}/{model}");
+            for key in [model, full_key.as_str()] {
+                if let Some(obj) = root
+                    .get("models")
+                    .and_then(|m| m.get(key))
+                    .and_then(Value::as_object)
+                {
+                    cfg.apply_json_object(obj);
+                    if let Some(sub) = obj.get("prune").and_then(Value::as_object) {
+                        cfg.apply_json_object(sub);
+                    }
+                }
+            }
+        }
+
+        if let Some(v) = eko::env::var("SMALL_PRUNE") {
+            let low = v.trim().to_ascii_lowercase();
+            if matches!(low.as_str(), "0" | "false" | "off" | "no") {
+                cfg.enabled = false;
+            } else if matches!(low.as_str(), "1" | "true" | "on" | "yes") {
+                cfg.enabled = true;
+            }
+        }
+        if let Some(v) = eko::env::var("SMALL_PRUNE_KEEP").and_then(|s| s.parse().ok()) {
+            cfg.keep_recent = v;
+        }
+        if let Some(v) = eko::env::var("SMALL_PRUNE_CHUNK").and_then(|s| s.parse().ok()) {
+            cfg.chunk_size = v;
+        }
+        if let Some(v) = eko::env::var("SMALL_PRUNE_MIN_TOKENS").and_then(|s| s.parse().ok()) {
+            cfg.min_tokens = v;
+        }
+
+        if let Some(v) = cli_enabled {
+            cfg.enabled = v;
+        }
+        if let Some(v) = cli_keep_recent {
+            cfg.keep_recent = v;
+        }
+        if let Some(v) = cli_chunk_size {
+            cfg.chunk_size = v;
+        }
+        if let Some(v) = cli_min_tokens {
+            cfg.min_tokens = v;
+        }
+        if cfg.chunk_size == 0 {
+            cfg.chunk_size = 1;
+        }
+        cfg
+    }
+
+    fn apply_json_object(&mut self, obj: &serde_json::Map<String, Value>) {
+        if let Some(v) = obj.get("enabled").or_else(|| obj.get("prune_enabled")).and_then(Value::as_bool) {
+            self.enabled = v;
+        }
+        if let Some(v) = obj.get("keep_recent").or_else(|| obj.get("prune_keep")).and_then(Value::as_u64) {
+            self.keep_recent = v as usize;
+        }
+        if let Some(v) = obj.get("chunk_size").or_else(|| obj.get("prune_chunk")).and_then(Value::as_u64) {
+            self.chunk_size = (v as usize).max(1);
+        }
+        if let Some(v) = obj.get("min_tokens").or_else(|| obj.get("prune_min_tokens")).and_then(Value::as_u64) {
+            self.min_tokens = v as usize;
+        }
+    }
+}
+
+fn load_local_config_json() -> Option<Value> {
+    let path = eko::env::var("SMALL_CONFIG_PATH").or_else(|| {
+        eko::env::var("HOME").map(|h| format!("{h}/.config/small-cli/config.json"))
+    })?;
+    let raw = eko::file::read_to_string(&path).ok()?;
+    serde_json::from_str::<Value>(&raw).ok()
+}
+
 #[derive(Clone, Debug)]
 pub struct ProviderEndpoint {
     pub provider: String,
