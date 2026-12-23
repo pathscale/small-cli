@@ -256,15 +256,6 @@ impl ProviderEndpoint {
                     0.30,
                     15.0,
                 ),
-                "openai" => (
-                    "https://api.openai.com/v1",
-                    WireFormat::OpenAiChat,
-                    "OPENAI_API_KEY",
-                    false,
-                    2.50,
-                    1.25,
-                    10.0,
-                ),
                 "openrouter" => (
                     "https://openrouter.ai/api/v1",
                     WireFormat::OpenAiChat,

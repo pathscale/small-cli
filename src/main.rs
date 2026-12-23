@@ -1,8 +1,8 @@
 mod tui;
 
-use small_core::agent::{run_headless, RunOptions};
-use small_core::config::{ProviderEndpoint, PruneConfig, ReasoningEffort};
-use small_core::hijack::ToolMode;
+use small_cli::agent::{run_headless, RunOptions};
+use small_cli::config::{ProviderEndpoint, PruneConfig, ReasoningEffort};
+use small_cli::hijack::ToolMode;
 
 fn parse_tool_mode(s: &str) -> Option<ToolMode> {
     match s.trim().to_ascii_lowercase().as_str() {

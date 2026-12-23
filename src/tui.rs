@@ -5,8 +5,8 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use agy_tui::{Attrs, BorderSet, Color, Event, Key, Rect, Style, Surface, Terminal};
-use small_core::balance::{fetch_all_balances, ProviderBalances};
-use small_core::trace::{default_trace_jsonl_path, load_recent_traces, SessionTrace};
+use small_cli::balance::{fetch_all_balances, ProviderBalances};
+use small_cli::trace::{default_trace_jsonl_path, load_recent_traces, SessionTrace};
 
 pub fn is_tty() -> bool {
     agy_tui::is_tty(0) && agy_tui::is_tty(1)

@@ -1,16 +1,25 @@
-[workspace]
-members = ["crates/small-core", "bins/small"]
-resolver = "2"
-
-[workspace.package]
+[package]
+name = "small-cli"
 version = "0.2.18"
 edition = "2021"
 rust-version = "1.85"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/pathscale/small-cli"
 homepage = "https://github.com/pathscale/small-cli"
+readme = "README.md"
+description = "Ultra-lean, low-token headless coding subagent CLI"
+keywords = ["ai", "agent", "cli", "coding"]
+categories = ["command-line-utilities"]
 
-[workspace.dependencies]
+[lib]
+name = "small_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "small-cli"
+path = "src/main.rs"
+
+[dependencies]
 ekostd = { version = "^0.2.13", default-features = false }
 nagoya = { version = "^0.1.27", default-features = false, features = ["reactor"] }
 nago-rustls = { version = "^0.2.3", default-features = false, features = ["webpki-roots"] }
@@ -20,7 +29,6 @@ webpki-roots = { version = "^1", default-features = false }
 serde = { version = "1.0", default-features = false, features = ["alloc", "derive"] }
 serde_json = { version = "1.0", default-features = false, features = ["alloc"] }
 agy-tui = "^0.2.1"
-small-core = { version = "0.2.18", path = "crates/small-core" }
 
 [profile.release]
 strip = true
