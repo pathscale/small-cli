@@ -6,7 +6,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use serde_json::{json, Value};
 
-use crate::hijack::{check_path_scope, decode_bash, HijackDecision, ToolMode};
+use crate::hijack::{check_path_scope, decode_bash, is_broad_target, HijackDecision, ToolMode};
 use crate::patch::{apply_patch, resolve_path};
 
 pub const MAX_TOOL_OUTPUT_BYTES: usize = 8_000;
@@ -170,8 +170,9 @@ pub fn execute_tool(
     timeout_secs: u64,
     mode: ToolMode,
     allow_dirs: &[String],
+    block_paths: &[String],
 ) -> String {
-    execute_tool_raw(cwd, name, args, timeout_secs, mode, allow_dirs)
+    execute_tool_raw(cwd, name, args, timeout_secs, mode, allow_dirs, block_paths)
 }
 
 /// Execute a tool and return its raw, untruncated output.
@@ -182,12 +183,13 @@ pub fn execute_tool_raw(
     timeout_secs: u64,
     mode: ToolMode,
     allow_dirs: &[String],
+    block_paths: &[String],
 ) -> String {
     let raw = match name {
         "read" => tool_read(cwd, args, mode, allow_dirs),
-        "bash" => tool_bash(cwd, args, timeout_secs, mode, allow_dirs),
+        "bash" => tool_bash(cwd, args, timeout_secs, mode, allow_dirs, block_paths),
         "apply_patch" => tool_apply_patch(cwd, args),
-        "grep" => tool_grep(cwd, args, timeout_secs, mode, allow_dirs),
+        "grep" => tool_grep(cwd, args, timeout_secs, mode, allow_dirs, block_paths),
         other => format!("error: unknown tool '{other}'"),
     };
     raw
@@ -254,11 +256,12 @@ fn tool_bash(
     timeout_secs: u64,
     mode: ToolMode,
     allow_dirs: &[String],
+    block_paths: &[String],
 ) -> String {
     let Some(cmd) = args.get("command").and_then(Value::as_str) else {
         return "error: missing 'command'".to_string();
     };
-    match decode_bash(cmd, mode) {
+    match decode_bash(cmd, mode, block_paths) {
         HijackDecision::Block(reason) => return reason,
         HijackDecision::ToRead { path, start, end } => {
             let mut obj = serde_json::Map::new();
@@ -348,6 +351,7 @@ fn tool_grep(
     timeout_secs: u64,
     mode: ToolMode,
     allow_dirs: &[String],
+    block_paths: &[String],
 ) -> String {
     let Some(pattern) = args.get("pattern").and_then(Value::as_str) else {
         return "error: missing 'pattern'".to_string();
@@ -355,7 +359,7 @@ fn tool_grep(
     let Some(path) = args.get("path").and_then(Value::as_str) else {
         return "error: missing 'path'".to_string();
     };
-    if mode != ToolMode::Passthrough && is_broad_target(path) {
+    if mode != ToolMode::Passthrough && is_broad_target(path, block_paths) {
         return format!(
             "error: grep target '{path}' is too broad; scope to a src/ subdir or a single file (for example 'crates/foo/src' or 'src/main.rs')"
         );
@@ -424,21 +428,6 @@ fn shell_quote(s: &str) -> String {
 }
 
 const AGENTCODE_BIN: &str = "agentcode";
-
-const BROAD_TARGETS: [&str; 10] = [
-    "", ".", "./", "/", "~", "~/code", "target", "node_modules", ".git", "tmp",
-];
-
-fn is_broad_target(path: &str) -> bool {
-    let raw = path.trim();
-    let trimmed = raw.trim_end_matches('/');
-    let norm = if trimmed.is_empty() { "/" } else { trimmed };
-    BROAD_TARGETS.iter().any(|b| {
-        let bt = b.trim_end_matches('/');
-        let bn = if bt.is_empty() { "/" } else { bt };
-        *b == raw || bn == norm
-    })
-}
 
 /// Literal/token patterns (alphanumeric, underscore, hyphen, dot only) can be
 /// served by `agentcode text-search` instead of a regex engine.

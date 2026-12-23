@@ -35,6 +35,7 @@ pub struct RunOptions {
     pub tool_mode: crate::hijack::ToolMode,
     pub inject_hints: bool,
     pub allow_dirs: alloc::vec::Vec<String>,
+    pub block_paths: alloc::vec::Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -161,6 +162,7 @@ pub fn run_headless(
                 tool_timeout,
                 opts.tool_mode,
                 &opts.allow_dirs,
+                &opts.block_paths,
             );
             let per_call = MAX_TOOL_OUTPUT_BYTES.min(step_budget);
             let (kept, raw_bytes, teed_to) =

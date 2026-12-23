@@ -14,6 +14,29 @@ fn parse_tool_mode(s: &str) -> Option<ToolMode> {
     }
 }
 
+fn config_block_paths() -> Vec<String> {
+    let Some(home) = std::env::var("HOME").ok().filter(|h| !h.is_empty()) else {
+        return Vec::new();
+    };
+    let path = format!("{home}/.config/small-cli/config.json");
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return Vec::new();
+    };
+    json.get("block_paths")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn print_usage() {
     eprintln!(
         "small-cli 0.2.5 - ultra-lean, low-token headless coding subagent CLI\n\n\
@@ -42,6 +65,7 @@ fn print_usage() {
            --no-hijack                      Force passthrough tool mode (env SMALL_HIJACK=0)\n  \
            --no-inject                      Omit the compact tool-hint prefix (env SMALL_INJECT=0)\n  \
            --allow-dir <DIR>                Allow directory for search tools (repeatable; env SMALL_ALLOW_DIRS colon-separated)\n  \
+           --block-path <PATH>              Extra path treated as a broad search target (repeatable; env SMALL_BLOCK_PATHS colon-separated)\n  \
            --agentcode-bin <PATH>           Path to agentcode binary (env SMALL_AGENTCODE_BIN; default: agentcode on PATH)\n  \
            -p, --print                      Headless print mode (default)\n  \
            -h, --help                       Show this help\n  \
@@ -175,6 +199,15 @@ fn main() {
         })
         .unwrap_or_default();
     let mut prompt_parts: Vec<String> = Vec::new();
+    let mut block_paths: Vec<String> = config_block_paths();
+    if let Ok(env_paths) = std::env::var("SMALL_BLOCK_PATHS") {
+        for p in env_paths.split(':').map(str::trim).filter(|p| !p.is_empty()) {
+            let p = p.to_string();
+            if !block_paths.contains(&p) {
+                block_paths.push(p);
+            }
+        }
+    }
 
     let mut i = 0;
     while i < raw_args.len() {
@@ -313,6 +346,15 @@ fn main() {
                 }
                 i += 1;
             }
+            "--block-path" => {
+                i += 1;
+                if let Some(v) = raw_args.get(i) {
+                    if !v.trim().is_empty() {
+                        block_paths.push(v.trim().to_string());
+                    }
+                }
+                i += 1;
+            }
             arg => {
                 prompt_parts.push(arg.to_string());
                 i += 1;
@@ -368,6 +410,7 @@ fn main() {
         tool_mode,
         inject_hints,
         allow_dirs,
+        block_paths,
     };
 
     match run_headless(&endpoint, &prompt, &opts, |step| {

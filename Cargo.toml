@@ -3,7 +3,7 @@ members = ["crates/small-core", "bins/small"]
 resolver = "2"
 
 [workspace.package]
-version = "0.2.12"
+version = "0.2.13"
 edition = "2021"
 rust-version = "1.85"
 license = "MIT OR Apache-2.0"
@@ -20,7 +20,7 @@ webpki-roots = { version = "^1", default-features = false }
 serde = { version = "1.0", default-features = false, features = ["alloc", "derive"] }
 serde_json = { version = "1.0", default-features = false, features = ["alloc"] }
 agy-tui = "^0.2.1"
-small-core = { version = "0.2.12", path = "crates/small-core" }
+small-core = { version = "0.2.13", path = "crates/small-core" }
 
 [profile.release]
 strip = true

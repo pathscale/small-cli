@@ -50,16 +50,37 @@ const BROAD_TARGETS: &[&str] = &[
     "./",
     "/",
     "~",
-    "~/code",
     "target",
     "node_modules",
     ".git",
     "tmp",
 ];
 
-pub fn is_broad_target(path: &str) -> bool {
+const CODE_EXTS: &[&str] = &[".rs", ".ts", ".tsx", ".js", ".jsx"];
+const CODE_SEGMENTS: &[&str] = &["src", "crates", "bins", "apps", "packages"];
+
+/// Expand a leading `~` using `$HOME`; leaves other paths untouched.
+fn expand_home(path: &str) -> String {
+    let p = path.trim();
+    let Some(home) = eko::env::var("HOME") else {
+        return p.to_string();
+    };
+    let home_t = home.trim_end_matches('/');
+    if p == "~" {
+        return home_t.to_string();
+    }
+    if let Some(rest) = p.strip_prefix("~/") {
+        return format!("{home_t}/{rest}");
+    }
+    p.to_string()
+}
+
+pub fn is_broad_target(path: &str, extra_blocks: &[String]) -> bool {
     let trimmed = path.trim().trim_end_matches('/');
     if trimmed.is_empty() {
+        return true;
+    }
+    if trimmed == "$HOME" {
         return true;
     }
     for &b in BROAD_TARGETS {
@@ -70,7 +91,46 @@ pub fn is_broad_target(path: &str) -> bool {
     }
     if let Some(home) = eko::env::var("HOME") {
         let home_t = home.trim_end_matches('/');
-        if trimmed == home_t || trimmed == format!("{home_t}/code") {
+        if !home_t.is_empty() && trimmed == home_t {
+            return true;
+        }
+    }
+    for extra in extra_blocks {
+        let raw = extra.trim().trim_end_matches('/');
+        if raw.is_empty() {
+            continue;
+        }
+        let expanded = expand_home(extra);
+        let et = expanded.trim_end_matches('/');
+        for cand in [raw, et] {
+            if cand.is_empty() {
+                continue;
+            }
+            if trimmed == cand
+                || (trimmed.starts_with(cand)
+                    && trimmed.as_bytes().get(cand.len()).copied() == Some(b'/'))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// True when `path` points at source code (by extension or a code segment such
+/// as `src`, `crates`, `bins`, `apps`, `packages`).
+pub fn is_code_target(path: &str) -> bool {
+    let trimmed = path.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return false;
+    }
+    for ext in CODE_EXTS {
+        if trimmed.ends_with(ext) {
+            return true;
+        }
+    }
+    for seg in trimmed.split('/') {
+        if CODE_SEGMENTS.iter().any(|c| *c == seg) {
             return true;
         }
     }
@@ -152,7 +212,7 @@ fn has_shell_operator(cmd: &str) -> bool {
         || cmd.contains("$(")
 }
 
-pub fn decode_bash(cmd: &str, mode: ToolMode) -> HijackDecision {
+pub fn decode_bash(cmd: &str, mode: ToolMode, extra_blocks: &[String]) -> HijackDecision {
     if mode == ToolMode::Passthrough {
         return HijackDecision::Pass;
     }
@@ -170,23 +230,19 @@ pub fn decode_bash(cmd: &str, mode: ToolMode) -> HijackDecision {
         return HijackDecision::Pass;
     }
 
-    // Block mode: reject shell file/search commands outright and teach the native tools
-    // (allowing narrow grep/rg across doc files like .md/.txt/.rst/.org/docs/).
+    // Block mode: reject shell file commands outright and teach the native tools.
+    // grep/rg are only blocked when targeting code or broad paths; narrow non-code
+    // targets (.md, .json, .toml, docs/, ...) pass through cleanly.
     if mode == ToolMode::Block {
         let base = prog.rsplit('/').next().unwrap_or(prog);
-        let is_doc_search = matches!(base, "grep" | "rg")
-            && tokens.last().is_some_and(|t| {
-                let s = strip_quotes(t);
-                !is_broad_target(s)
-                    && (s.ends_with(".md")
-                        || s.ends_with(".txt")
-                        || s.ends_with(".rst")
-                        || s.ends_with(".org")
-                        || s == "docs"
-                        || s.starts_with("docs/")
-                        || s.contains("/docs/"))
-            });
-        if !is_doc_search && matches!(base, "grep" | "rg" | "sed" | "cat" | "head" | "find") {
+        if matches!(base, "grep" | "rg") {
+            let target = tokens.last().map(|t| strip_quotes(t)).unwrap_or("");
+            if is_broad_target(target, extra_blocks) || is_code_target(target) {
+                return HijackDecision::Block(format!(
+                    "error: blocked `{base}` in block mode (use `agentcode text-search` for searches, `read` for files, `apply_patch` for edits)"
+                ));
+            }
+        } else if matches!(base, "sed" | "cat" | "head" | "find") {
             return HijackDecision::Block(format!(
                 "error: blocked `{base}` in block mode (use `agentcode text-search` for searches, `read` for files, `apply_patch` for edits)"
             ));
@@ -226,7 +282,7 @@ pub fn decode_bash(cmd: &str, mode: ToolMode) -> HijackDecision {
         if is_rec {
             let last_is_broad = tokens
                 .last()
-                .map(|t| is_broad_target(strip_quotes(t)))
+                .map(|t| is_broad_target(strip_quotes(t), extra_blocks))
                 .unwrap_or(true);
             if mode == ToolMode::Native || last_is_broad {
                 return HijackDecision::Block(
@@ -249,7 +305,7 @@ pub fn decode_bash(cmd: &str, mode: ToolMode) -> HijackDecision {
     if prog == "find" {
         if let Some(target) = tokens.get(1) {
             let t = strip_quotes(target);
-            if !t.starts_with('-') && is_broad_target(t) {
+            if !t.starts_with('-') && is_broad_target(t, extra_blocks) {
                 return HijackDecision::Block(
                     "error: blocked broad `find` (scope to one src/ subdir)".to_string(),
                 );
@@ -260,7 +316,7 @@ pub fn decode_bash(cmd: &str, mode: ToolMode) -> HijackDecision {
     if prog == "rg" {
         if let Some(last) = tokens.last() {
             let t = strip_quotes(last);
-            if !t.starts_with('-') && is_broad_target(t) {
+            if !t.starts_with('-') && is_broad_target(t, extra_blocks) {
                 return HijackDecision::Block(
                     "error: blocked broad `rg` (scope to one src/ subdir or file)".to_string(),
                 );
@@ -347,10 +403,14 @@ pub fn decode_bash(cmd: &str, mode: ToolMode) -> HijackDecision {
         if positional.len() == 2 {
             let query = positional[0];
             let target = positional[1];
-            if is_broad_target(target) {
+            if is_broad_target(target, extra_blocks) {
                 return HijackDecision::Block(format!(
                     "error: blocked broad search on '{target}' (scope to one src/ subdir or file)"
                 ));
+            }
+            // Narrow non-code targets (.md, .json, .toml, docs/, ...) pass through.
+            if !is_code_target(target) {
+                return HijackDecision::Pass;
             }
             return HijackDecision::ToAgentcode {
                 path: target.to_string(),
