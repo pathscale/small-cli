@@ -434,7 +434,7 @@ fn is_literal_pattern(pat: &str) -> bool {
     !pat.is_empty()
         && pat
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':' | ' '))
 }
 
 // (dead helpers removed: strip_quotes, has_shell_operator, blocked_bash_reason)
