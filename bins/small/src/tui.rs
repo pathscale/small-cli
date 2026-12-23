@@ -18,6 +18,10 @@ const YELLOW: &str = "\x1b[33m";
 const RED: &str = "\x1b[31m";
 const RESET: &str = "\x1b[0m";
 
+pub fn is_tty() -> bool {
+    unsafe { eko::libc::isatty(0) != 0 && eko::libc::isatty(1) != 0 }
+}
+
 pub fn print_balance_once() {
     let balances = fetch_all_balances();
     let mut out = String::new();
@@ -25,7 +29,7 @@ pub fn print_balance_once() {
     print!("{out}");
 }
 
-pub fn run_tui(refresh_secs: u64, trace_path_override: Option<&str>) {
+pub fn run_tui(balance_refresh_secs: u64, trace_path_override: Option<&str>) {
     let trace_path = trace_path_override
         .map(String::from)
         .or_else(default_trace_jsonl_path)
@@ -34,8 +38,8 @@ pub fn run_tui(refresh_secs: u64, trace_path_override: Option<&str>) {
     let raw_guard = RawModeGuard::enter();
     let mut balances = fetch_all_balances();
     let mut last_balance_fetch = Instant::now();
-    let balance_interval = Duration::from_secs(refresh_secs.max(15));
-    let ui_interval = Duration::from_secs(refresh_secs.clamp(1, 5));
+    let balance_interval = Duration::from_secs(balance_refresh_secs.max(10));
+    let ui_interval = Duration::from_secs(2);
 
     let mut stdout = io::stdout();
     let _ = write!(stdout, "{ESC_HIDE_CURSOR}");
@@ -52,11 +56,15 @@ pub fn run_tui(refresh_secs: u64, trace_path_override: Option<&str>) {
             load_recent_traces(&trace_path, 12)
         };
 
+        let rem = balance_interval
+            .saturating_sub(last_balance_fetch.elapsed())
+            .as_secs();
         let mut frame = String::with_capacity(2048);
         frame.push_str(ESC_CLEAR);
         frame.push_str(&format!(
-            "{BOLD}{CYAN}small-cli monitor{RESET}  {DIM}[r] refresh balances  [q] quit  (auto-refresh {}s){RESET}\n",
-            ui_interval.as_secs()
+            "{BOLD}{CYAN}small-cli monitor{RESET}  {DIM}[r] refresh balances  [q] quit  (next balance poll {}m{:02}s){RESET}\n",
+            rem / 60,
+            rem % 60
         ));
         frame.push_str(&format!(
             "{DIM}────────────────────────────────────────────────────────────────────────────────{RESET}\n"

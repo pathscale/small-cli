@@ -59,11 +59,12 @@ small-cli -m deepseek/deepseek-flash \
   "Migrate foo.rs into bar/foo.rs and verify compilation."
 ```
 
-Watch live provider balances (DeepSeek + Subconscious), token usage, KV cache hit rates, and recent runs:
+Watch live provider balances (DeepSeek + Subconscious, auto-refreshed every 10 minutes or on demand with `r`), token usage, KV cache hit rates, and recent runs (refreshed every 2s):
 
 ```sh
-small-cli tui
-small-cli balance
+small-cli          # launches TUI automatically when run on a TTY
+small-cli tui      # explicit TUI mode (--balance-secs 600 default)
+small-cli balance  # one-shot balance printout
 ```
 
 ## Credits & License
