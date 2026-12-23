@@ -376,25 +376,24 @@ fn tool_grep(
     let rg_cmd = format!(
         "rg -n --max-count 80 --glob '!target/**' --glob '!node_modules/**' --glob '!.git/**' -- {q_pat} {q_tgt}"
     );
-    let cmd = if is_literal_pattern(pattern) {
-        format!(
-            "ac=\"$SMALL_AGENTCODE_BIN\"; \
-             if [ -z \"$ac\" ]; then \
-               if command -v agentcode >/dev/null 2>&1; then ac=agentcode; \
-               elif [ -x {q_ac} ]; then ac={q_ac}; fi; \
-             fi; \
-             if [ -n \"$ac\" ]; then \
-               \"$ac\" text-search --path {q_tgt} --query {q_pat} --mode contains --occurrences-plain --limit 80 && exit 0; \
-             fi; \
-             if command -v rg >/dev/null 2>&1; then {rg_cmd}; \
-             else echo 'error: no search backend available (agentcode or rg)'; exit 127; fi"
-        )
+    let search_mode = if is_literal_pattern(pattern) {
+        "contains"
     } else {
-        format!(
-            "if command -v rg >/dev/null 2>&1; then {rg_cmd}; \
-             else echo 'error: agentcode literal search only; regex search needs rg'; exit 127; fi"
-        )
+        "regex"
     };
+    let cmd = format!(
+        "ac=\"$SMALL_AGENTCODE_BIN\"; \
+         if [ -z \"$ac\" ]; then \
+           if command -v agentcode >/dev/null 2>&1; then ac=agentcode; \
+           elif [ -x {q_ac} ]; then ac={q_ac}; fi; \
+         fi; \
+         if [ -n \"$ac\" ]; then \
+           \"$ac\" text-search --path {q_tgt} --query {q_pat} --mode {search_mode} --occurrences-plain --limit 80; \
+           exit $?; \
+         fi; \
+         if command -v rg >/dev/null 2>&1; then {rg_cmd}; \
+         else echo 'error: no search backend available (agentcode or rg)'; exit 127; fi"
+    );
     let output = match run_with_timeout(cwd, &cmd, timeout_secs.min(30)) {
         Some(o) => o,
         None => return "error running search".to_string(),

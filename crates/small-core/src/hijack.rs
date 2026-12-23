@@ -376,6 +376,7 @@ pub fn decode_bash(cmd: &str, mode: ToolMode, extra_blocks: &[String]) -> Hijack
         let mut search_mode: &'static str = "contains";
         let mut locations_only = false;
         let mut limit: usize = 80;
+        let mut extended = false;
         let mut positional: Vec<&str> = Vec::new();
         let mut i = 1;
         while i < tokens.len() {
@@ -384,47 +385,60 @@ pub fn decode_bash(cmd: &str, mode: ToolMode, extra_blocks: &[String]) -> Hijack
                 "-w" | "--word-regexp" => search_mode = "exact",
                 "-F" | "--fixed-strings" => search_mode = "phrase",
                 "-l" | "--files-with-matches" => locations_only = true,
+                "-E" | "--extended-regexp" => extended = true,
                 "-m" | "--max-count" => {
                     if let Some(val) = tokens.get(i + 1).and_then(|v| v.parse::<usize>().ok()) {
                         limit = val.clamp(1, 200);
                         i += 1;
                     }
                 }
-                "-n" | "-i" | "-H" | "-E" | "-r" | "-R" | "-rn" | "-nr" | "-rni" | "-rnE"
+                "-n" | "-i" | "-H" | "-r" | "-R" | "-rn" | "-nr" | "-rni" | "-rnE"
                 | "--recursive" | "--" => {}
                 other if other.starts_with('-') => {
+                    if other.contains('E') && !other.starts_with("--") {
+                        extended = true;
+                    } else {
                     // Unsupported flag: fall back to normal execution.
                     return HijackDecision::Pass;
+                    }
                 }
                 pos => positional.push(strip_quotes(pos)),
             }
             i += 1;
         }
         if positional.len() == 2 {
-            let query = positional[0];
+            let raw_query = positional[0];
             let target = positional[1];
             if is_broad_target(target, extra_blocks) {
                 return HijackDecision::Block(format!(
                     "error: blocked broad search on '{target}' (scope to one src/ subdir or file)"
                 ));
             }
-            // Only hijack literal/token queries (or explicit -F) to agentcode;
-            // regex patterns (e.g. `fn \|struct`, `foo.*bar`) pass through.
             let is_literal = search_mode == "phrase"
-                || (!query.is_empty()
-                    && query
+                || (!raw_query.is_empty()
+                    && raw_query
                         .chars()
                         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':' | ' ')));
-            if !is_literal {
-                return HijackDecision::Pass;
-            }
+            // Literal/token queries use contains/exact; everything else is
+            // routed to agentcode text-search in regex mode.
+            let query = if is_literal {
+                raw_query.to_string()
+            } else {
+                search_mode = "regex";
+                // GNU BRE alternation (`\|`) becomes ERE `|` for regexr.
+                if prog == "grep" && !extended {
+                    raw_query.replace("\\|", "|")
+                } else {
+                    raw_query.to_string()
+                }
+            };
             // Narrow non-code targets (.md, .json, .toml, docs/, ...) pass through.
             if !is_code_target(target) {
                 return HijackDecision::Pass;
             }
             return HijackDecision::ToAgentcode {
                 path: target.to_string(),
-                query: query.to_string(),
+                query,
                 mode: search_mode,
                 limit,
                 locations_only,
