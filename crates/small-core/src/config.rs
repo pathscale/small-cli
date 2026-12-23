@@ -256,6 +256,54 @@ impl ProviderEndpoint {
                     0.30,
                     15.0,
                 ),
+                "openai" => (
+                    "https://api.openai.com/v1",
+                    WireFormat::OpenAiChat,
+                    "OPENAI_API_KEY",
+                    false,
+                    2.50,
+                    1.25,
+                    10.0,
+                ),
+                "openrouter" => (
+                    "https://openrouter.ai/api/v1",
+                    WireFormat::OpenAiChat,
+                    "OPENROUTER_API_KEY",
+                    model.to_ascii_lowercase().contains("deepseek"),
+                    0.0,
+                    0.0,
+                    0.0,
+                ),
+                "ollama" | "local" => {
+                    let base = base_url_override
+                        .map(String::from)
+                        .or_else(|| eko::env::var("OLLAMA_HOST"))
+                        .or_else(|| eko::env::var("SMALL_BASE_URL"))
+                        .unwrap_or_else(|| "http://127.0.0.1:11434/v1".to_string());
+                    let base = base.trim_end_matches('/');
+                    let url = if base.ends_with("/chat/completions") {
+                        base.to_string()
+                    } else if base.ends_with("/v1") {
+                        format!("{base}/chat/completions")
+                    } else {
+                        format!("{base}/v1/chat/completions")
+                    };
+                    let api_key = api_key_override
+                        .map(String::from)
+                        .or_else(|| eko::env::var("SMALL_API_KEY"))
+                        .unwrap_or_else(|| "ollama".to_string());
+                    return Ok(Self {
+                        provider: provider.clone(),
+                        model,
+                        url,
+                        api_key,
+                        wire: WireFormat::OpenAiChat,
+                        requires_reasoning_content: false,
+                        input_usd_per_m: 0.0,
+                        cache_read_usd_per_m: 0.0,
+                        output_usd_per_m: 0.0,
+                    });
+                }
                 other => {
                     let custom_base = base_url_override
                         .map(String::from)
