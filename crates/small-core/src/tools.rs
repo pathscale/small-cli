@@ -127,12 +127,12 @@ pub fn anthropic_tool_schemas() -> Value {
     ])
 }
 
-pub fn execute_tool(cwd: &str, name: &str, args: &Value) -> String {
+pub fn execute_tool(cwd: &str, name: &str, args: &Value, timeout_secs: u64) -> String {
     let raw = match name {
         "read" => tool_read(cwd, args),
-        "bash" => tool_bash(cwd, args),
+        "bash" => tool_bash(cwd, args, timeout_secs),
         "apply_patch" => tool_apply_patch(cwd, args),
-        "grep" => tool_grep(cwd, args),
+        "grep" => tool_grep(cwd, args, timeout_secs),
         other => format!("error: unknown tool '{other}'"),
     };
     truncate_output(raw, MAX_TOOL_OUTPUT_BYTES)
@@ -170,20 +170,36 @@ fn tool_read(cwd: &str, args: &Value) -> String {
     out
 }
 
-fn tool_bash(cwd: &str, args: &Value) -> String {
-    let Some(cmd) = args.get("command").and_then(Value::as_str) else {
-        return "error: missing 'command'".to_string();
-    };
-    let output = match eko::command::Command::new("/bin/sh")
+fn run_with_timeout(cwd: &str, cmd: &str, timeout_secs: u64) -> Option<eko::command::Output> {
+    let secs = timeout_secs.max(1);
+    // Portable POSIX watchdog: kills the child process if it exceeds `secs`,
+    // preventing hung pipes on broad searches or stalled commands.
+    let wrapped = format!(
+        "if command -v timeout >/dev/null 2>&1; then exec timeout -k 2 {secs} /bin/sh -c \"$1\"; \
+         elif command -v perl >/dev/null 2>&1; then exec perl -e 'alarm shift; exec @ARGV' {secs} /bin/sh -c \"$1\"; \
+         else exec /bin/sh -c \"$1\"; fi"
+    );
+    eko::command::Command::new("/bin/sh")
         .arg("-c")
+        .arg(&wrapped)
+        .arg("small-watchdog")
         .arg(cmd)
         .current_dir(cwd)
         .output()
-    {
+}
+
+fn tool_bash(cwd: &str, args: &Value, timeout_secs: u64) -> String {
+    let Some(cmd) = args.get("command").and_then(Value::as_str) else {
+        return "error: missing 'command'".to_string();
+    };
+    let output = match run_with_timeout(cwd, cmd, timeout_secs) {
         Some(o) => o,
         None => return "error spawning shell".to_string(),
     };
     let code = output.code;
+    if code == 124 || code == 142 {
+        return format!("error: command timed out after {timeout_secs}s (scope your command or search narrower)");
+    }
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     let mut out = format!("exit={code}\n");
@@ -210,7 +226,7 @@ fn tool_apply_patch(cwd: &str, args: &Value) -> String {
     }
 }
 
-fn tool_grep(cwd: &str, args: &Value) -> String {
+fn tool_grep(cwd: &str, args: &Value, timeout_secs: u64) -> String {
     let Some(pattern) = args.get("pattern").and_then(Value::as_str) else {
         return "error: missing 'pattern'".to_string();
     };
@@ -218,27 +234,41 @@ fn tool_grep(cwd: &str, args: &Value) -> String {
         return "error: missing 'path'".to_string();
     };
     let target = resolve_path(cwd, path);
-    let output = match eko::command::Command::new("rg")
-        .args(["-n", "--max-count", "80", pattern, &target])
-        .current_dir(cwd)
-        .output()
-    {
+    let q_pat = shell_quote(pattern);
+    let q_tgt = shell_quote(&target);
+    let cmd = format!(
+        "if command -v rg >/dev/null 2>&1; then rg -n --max-count 80 -- {q_pat} {q_tgt}; else grep -nE -- {q_pat} {q_tgt}; fi"
+    );
+    let output = match run_with_timeout(cwd, &cmd, timeout_secs.min(30)) {
         Some(o) => o,
-        None => match eko::command::Command::new("grep")
-            .args(["-nE", pattern, &target])
-            .current_dir(cwd)
-            .output()
-        {
-            Some(o) => o,
-            None => return "error running search".to_string(),
-        },
+        None => return "error running search".to_string(),
     };
+    if output.code == 124 || output.code == 142 {
+        return format!(
+            "error: grep timed out after {}s on '{path}' (scope to a single file or subdirectory)",
+            timeout_secs.min(30)
+        );
+    }
     let stdout = String::from_utf8_lossy(&output.stdout);
     if stdout.is_empty() {
         "no matches".to_string()
     } else {
         stdout.into_owned()
     }
+}
+
+fn shell_quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('\'');
+    for ch in s.chars() {
+        if ch == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    out
 }
 
 fn truncate_output(s: String, max_bytes: usize) -> String {

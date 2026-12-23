@@ -90,8 +90,9 @@ pub fn run_headless(
             tool_calls: resp.tool_calls,
         });
 
+        let tool_timeout = opts.timeout_secs.unwrap_or(60);
         for tc in calls {
-            let output = execute_tool(&opts.cwd, &tc.name, &tc.arguments);
+            let output = execute_tool(&opts.cwd, &tc.name, &tc.arguments, tool_timeout);
             messages.push(ChatMessage::ToolResult {
                 call_id: tc.id,
                 name: tc.name,

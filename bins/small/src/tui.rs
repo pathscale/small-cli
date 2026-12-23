@@ -1,32 +1,46 @@
-//! Minimal, zero-dependency ANSI TUI monitor for `small-cli` balances,
-//! live token usage, KV cache hit rates, and recent subagent runs.
+//! House-style live TUI monitor powered by `agy-tui` (same POSIX raw-mode,
+//! alternate-screen, and cell-diffing engine as `pathscale/agy-swap-rs`).
 
-use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
+use agy_tui::{Attrs, BorderSet, Color, Event, Key, Rect, Style, Surface, Terminal};
 use small_core::balance::{fetch_all_balances, ProviderBalances};
 use small_core::trace::{default_trace_jsonl_path, load_recent_traces, SessionTrace};
 
-const ESC_CLEAR: &str = "\x1b[2J\x1b[H";
-const ESC_HIDE_CURSOR: &str = "\x1b[?25l";
-const ESC_SHOW_CURSOR: &str = "\x1b[?25h";
-const BOLD: &str = "\x1b[1m";
-const DIM: &str = "\x1b[2m";
-const CYAN: &str = "\x1b[36m";
-const GREEN: &str = "\x1b[32m";
-const YELLOW: &str = "\x1b[33m";
-const RED: &str = "\x1b[31m";
-const RESET: &str = "\x1b[0m";
-
 pub fn is_tty() -> bool {
-    unsafe { eko::libc::isatty(0) != 0 && eko::libc::isatty(1) != 0 }
+    agy_tui::is_tty(0) && agy_tui::is_tty(1)
 }
 
 pub fn print_balance_once() {
     let balances = fetch_all_balances();
-    let mut out = String::new();
-    render_balances(&mut out, &balances);
-    print!("{out}");
+    println!("PROVIDER BALANCES");
+    match (&balances.deepseek, &balances.deepseek_error) {
+        (Some(ds), _) => println!(
+            "  DeepSeek      ${} {}  (topped_up={}, granted={})",
+            ds.total_balance, ds.currency, ds.topped_up_balance, ds.granted_balance
+        ),
+        (None, Some(err)) => println!("  DeepSeek      unavailable ({err})"),
+        (None, None) => {}
+    }
+    match (&balances.subconscious, &balances.subconscious_error) {
+        (Some(sub), _) => {
+            let bal = sub
+                .balance_dollars
+                .map(|d| format!("${d:.2}"))
+                .unwrap_or_else(|| "n/a".to_string());
+            println!(
+                "  Subconscious  {bal}  (terms={}, overage=${:.2})",
+                sub.billing_terms,
+                sub.overage_dollars.unwrap_or(0.0)
+            );
+            for m in &sub.models {
+                let short = m.slug.strip_prefix("subconscious/").unwrap_or(&m.slug);
+                println!("    - {:<38} today: {}", short, fmt_tokens(m.consumed_today));
+            }
+        }
+        (None, Some(err)) => println!("  Subconscious  unavailable ({err})"),
+        (None, None) => {}
+    }
 }
 
 pub fn run_tui(balance_refresh_secs: u64, trace_path_override: Option<&str>) {
@@ -35,114 +49,171 @@ pub fn run_tui(balance_refresh_secs: u64, trace_path_override: Option<&str>) {
         .or_else(default_trace_jsonl_path)
         .unwrap_or_default();
 
-    let raw_guard = RawModeGuard::enter();
+    let mut term = match Terminal::enter(false, false) {
+        Ok(t) => t,
+        Err(err) => {
+            eprintln!("small-cli: failed to enter TUI ({err:?}); falling back to one-shot balance:");
+            print_balance_once();
+            return;
+        }
+    };
+
+    let balance_interval = Duration::from_secs(balance_refresh_secs.max(60));
     let mut balances = fetch_all_balances();
     let mut last_balance_fetch = Instant::now();
-    let balance_interval = Duration::from_secs(balance_refresh_secs.max(10));
-    let ui_interval = Duration::from_secs(2);
-
-    let mut stdout = io::stdout();
-    let _ = write!(stdout, "{ESC_HIDE_CURSOR}");
-    let _ = stdout.flush();
+    let mut last_trace_len: Option<u64> = None;
+    let mut dirty = true;
 
     loop {
         if last_balance_fetch.elapsed() >= balance_interval {
             balances = fetch_all_balances();
             last_balance_fetch = Instant::now();
+            dirty = true;
         }
-        let traces = if trace_path.is_empty() {
-            Vec::new()
+        let cur_trace_len = if trace_path.is_empty() {
+            None
         } else {
-            load_recent_traces(&trace_path, 12)
+            std::fs::metadata(&trace_path).ok().map(|m| m.len())
         };
+        if cur_trace_len != last_trace_len {
+            last_trace_len = cur_trace_len;
+            dirty = true;
+        }
 
-        let rem = balance_interval
-            .saturating_sub(last_balance_fetch.elapsed())
-            .as_secs();
-        let mut frame = String::with_capacity(2048);
-        frame.push_str(ESC_CLEAR);
-        frame.push_str(&format!(
-            "{BOLD}{CYAN}small-cli monitor{RESET}  {DIM}[r] refresh balances  [q] quit  (next balance poll {}m{:02}s){RESET}\n",
-            rem / 60,
-            rem % 60
-        ));
-        frame.push_str(&format!(
-            "{DIM}────────────────────────────────────────────────────────────────────────────────{RESET}\n"
-        ));
-        render_balances(&mut frame, &balances);
-        frame.push_str(&format!(
-            "{DIM}────────────────────────────────────────────────────────────────────────────────{RESET}\n"
-        ));
-        render_traces(&mut frame, &traces, &trace_path);
+        if dirty {
+            let traces = if trace_path.is_empty() {
+                Vec::new()
+            } else {
+                load_recent_traces(&trace_path, 16)
+            };
+            let poll_mins = balance_interval.as_secs() / 60;
+            let _ = term.draw(false, |frame| {
+                render_dashboard(frame.surface, &balances, &traces, &trace_path, poll_mins);
+            });
+            dirty = false;
+        }
 
-        let _ = write!(stdout, "{frame}");
-        let _ = stdout.flush();
+        match term.poll_event(5000) {
+            Ok(Event::Key(Key::Char('q' | 'Q'), _))
+            | Ok(Event::Key(Key::Esc, _))
+            | Ok(Event::Signal(_)) => break,
+            Ok(Event::Key(Key::Char('c' | 'C'), mods)) if mods.ctrl => break,
+            Ok(Event::Key(Key::Char('r' | 'R'), _)) => {
+                balances = fetch_all_balances();
+                last_balance_fetch = Instant::now();
+                dirty = true;
+            }
+            Ok(Event::Resize(_, _)) => {
+                dirty = true;
+            }
+            Ok(_) | Err(_) => {}
+        }
+    }
+}
 
-        if let Some(ch) = read_key_with_timeout(ui_interval) {
-            match ch {
-                b'q' | b'Q' | 3 | 27 => break,
-                b'r' | b'R' => {
-                    balances = fetch_all_balances();
-                    last_balance_fetch = Instant::now();
+fn render_dashboard(
+    surf: &mut Surface,
+    balances: &ProviderBalances,
+    traces: &[SessionTrace],
+    trace_path: &str,
+    poll_mins: u64,
+) {
+    let w = surf.width();
+    let h = surf.height();
+    if w < 20 || h < 10 {
+        return;
+    }
+
+    let st_title = Style { fg: Color::Ansi(6), bg: Color::Reset, attrs: Attrs::BOLD };
+    let st_dim = Style { fg: Color::Reset, bg: Color::Reset, attrs: Attrs::DIM };
+    let st_bold = Style { fg: Color::Reset, bg: Color::Reset, attrs: Attrs::BOLD };
+    let st_green = Style { fg: Color::Ansi(2), bg: Color::Reset, attrs: Attrs::BOLD };
+    let st_yellow = Style::new().fg(Color::Ansi(3));
+    let st_red = Style { fg: Color::Ansi(1), bg: Color::Reset, attrs: Attrs::BOLD };
+    let st_border = Style::new().fg(Color::Ansi(8));
+    let st_normal = Style::new();
+
+    // Header bar
+    surf.put_str(1, 0, w.saturating_sub(2), "small-cli monitor", st_title);
+    let hint = format!("[r] refresh balances  [q] quit  (auto-poll every {poll_mins}m)");
+    let hint_x = w.saturating_sub(hint.len() as u16 + 1).max(20);
+    surf.put_str(hint_x, 0, w.saturating_sub(hint_x + 1), &hint, st_dim);
+
+    // Balances box
+    let sub_rows = balances
+        .subconscious
+        .as_ref()
+        .map(|s| s.models.len() as u16)
+        .unwrap_or(0);
+    let bal_h = (4 + sub_rows).min(h.saturating_sub(5));
+    let bal_rect = Rect::new(0, 1, w, bal_h);
+    surf.draw_box(bal_rect, BorderSet::ROUNDED, st_border, None);
+    surf.put_str(2, 1, w.saturating_sub(4), " Provider Balances ", st_bold);
+
+    let inner_w = w.saturating_sub(4);
+    let mut y = 2u16;
+    if y < bal_rect.bottom().saturating_sub(1) {
+        match (&balances.deepseek, &balances.deepseek_error) {
+            (Some(ds), _) => {
+                surf.put_str(2, y, 14, "DeepSeek", st_bold);
+                let val = format!("${} {}", ds.total_balance, ds.currency);
+                let col = if ds.is_available { st_green } else { st_red };
+                surf.put_str(16, y, 18, &val, col);
+                let meta = format!("(topped_up={}, granted={})", ds.topped_up_balance, ds.granted_balance);
+                surf.put_str(35, y, w.saturating_sub(37), &meta, st_dim);
+            }
+            (None, Some(err)) => {
+                surf.put_str(2, y, 14, "DeepSeek", st_bold);
+                surf.put_str(16, y, inner_w.saturating_sub(14), &format!("unavailable ({err})"), st_yellow);
+            }
+            (None, None) => {}
+        }
+        y += 1;
+    }
+
+    if y < bal_rect.bottom().saturating_sub(1) {
+        match (&balances.subconscious, &balances.subconscious_error) {
+            (Some(sub), _) => {
+                surf.put_str(2, y, 14, "Subconscious", st_bold);
+                let bal = sub
+                    .balance_dollars
+                    .map(|d| format!("${d:.2}"))
+                    .unwrap_or_else(|| "n/a".to_string());
+                surf.put_str(16, y, 18, &bal, st_green);
+                let meta = format!(
+                    "(terms={}, overage=${:.2})",
+                    sub.billing_terms,
+                    sub.overage_dollars.unwrap_or(0.0)
+                );
+                surf.put_str(35, y, w.saturating_sub(37), &meta, st_dim);
+                y += 1;
+                for m in &sub.models {
+                    if y >= bal_rect.bottom().saturating_sub(1) {
+                        break;
+                    }
+                    let short = m.slug.strip_prefix("subconscious/").unwrap_or(&m.slug);
+                    let line = format!("  {:<38} today: {}", short, fmt_tokens(m.consumed_today));
+                    surf.put_str(2, y, inner_w, &line, st_dim);
+                    y += 1;
                 }
-                _ => {}
             }
-        }
-    }
-
-    let _ = write!(stdout, "{ESC_SHOW_CURSOR}{RESET}\n");
-    let _ = stdout.flush();
-    drop(raw_guard);
-}
-
-fn render_balances(out: &mut String, balances: &ProviderBalances) {
-    out.push_str(&format!("{BOLD}PROVIDER BALANCES{RESET}\n"));
-    match (&balances.deepseek, &balances.deepseek_error) {
-        (Some(ds), _) => {
-            let color = if ds.is_available { GREEN } else { RED };
-            out.push_str(&format!(
-                "  {BOLD}DeepSeek{RESET}      {color}${} {}{RESET}  {DIM}(topped_up={}, granted={}){RESET}\n",
-                ds.total_balance, ds.currency, ds.topped_up_balance, ds.granted_balance
-            ));
-        }
-        (None, Some(err)) => {
-            out.push_str(&format!(
-                "  {BOLD}DeepSeek{RESET}      {YELLOW}unavailable{RESET} {DIM}({err}){RESET}\n"
-            ));
-        }
-        (None, None) => {}
-    }
-
-    match (&balances.subconscious, &balances.subconscious_error) {
-        (Some(sub), _) => {
-            let bal = sub
-                .balance_dollars
-                .map(|d| format!("${d:.2}"))
-                .unwrap_or_else(|| "n/a".to_string());
-            out.push_str(&format!(
-                "  {BOLD}Subconscious{RESET}  {GREEN}{bal}{RESET}  {DIM}(terms={}, overage=${:.2}){RESET}\n",
-                sub.billing_terms,
-                sub.overage_dollars.unwrap_or(0.0)
-            ));
-            for m in &sub.models {
-                let short = m.slug.strip_prefix("subconscious/").unwrap_or(&m.slug);
-                out.push_str(&format!(
-                    "    {DIM}• {:<38} today: {}{RESET}\n",
-                    short,
-                    fmt_tokens(m.consumed_today)
-                ));
+            (None, Some(err)) => {
+                surf.put_str(2, y, 14, "Subconscious", st_bold);
+                surf.put_str(16, y, inner_w.saturating_sub(14), &format!("unavailable ({err})"), st_yellow);
             }
+            (None, None) => {}
         }
-        (None, Some(err)) => {
-            out.push_str(&format!(
-                "  {BOLD}Subconscious{RESET}  {YELLOW}unavailable{RESET} {DIM}({err}){RESET}\n"
-            ));
-        }
-        (None, None) => {}
     }
-}
 
-fn render_traces(out: &mut String, traces: &[SessionTrace], path: &str) {
+    // Recent runs box
+    let runs_y = bal_rect.bottom();
+    let runs_h = h.saturating_sub(runs_y);
+    if runs_h < 4 {
+        return;
+    }
+    let runs_rect = Rect::new(0, runs_y, w, runs_h);
+    surf.draw_box(runs_rect, BorderSet::ROUNDED, st_border, None);
+
     let mut sum_in = 0u64;
     let mut sum_cache = 0u64;
     let mut sum_out = 0u64;
@@ -160,27 +231,40 @@ fn render_traces(out: &mut String, traces: &[SessionTrace], path: &str) {
     } else {
         0.0
     };
-
-    out.push_str(&format!(
-        "{BOLD}RECENT SMALL-CLI RUNS{RESET}  {DIM}(last {} runs: in={} cache={:.0}% out={} tools={} cost=${:.4}){RESET}\n",
+    let runs_title = format!(
+        " Recent Runs ({})  in={} cache={:.0}% out={} tools={} cost=${:.4} ",
         traces.len(),
         fmt_tokens(sum_in),
         cache_pct,
         fmt_tokens(sum_out),
         sum_calls,
         sum_cost
-    ));
+    );
+    surf.put_str(2, runs_y, w.saturating_sub(4), &runs_title, st_bold);
 
+    let mut ry = runs_y + 1;
     if traces.is_empty() {
-        out.push_str(&format!("  {DIM}No runs logged yet at {path}{RESET}\n"));
+        surf.put_str(
+            2,
+            ry,
+            inner_w,
+            &format!("No runs logged yet at {trace_path}"),
+            st_dim,
+        );
         return;
     }
 
-    out.push_str(&format!(
-        "  {DIM}{:<28} {:>5} {:>5} {:>8} {:>6} {:>7} {:>8} {:>7}{RESET}\n",
+    let header = format!(
+        "{:<28} {:>5} {:>5} {:>8} {:>6} {:>7} {:>8} {:>7}",
         "MODEL", "STEPS", "TOOLS", "INPUT", "CACHE", "OUTPUT", "COST", "TIME"
-    ));
+    );
+    surf.put_str(2, ry, inner_w, &header, st_dim);
+    ry += 1;
+
     for t in traces {
+        if ry >= runs_rect.bottom().saturating_sub(1) {
+            break;
+        }
         let model = format!("{}/{}", t.provider, t.model);
         let short_model = if model.len() > 28 {
             &model[..28]
@@ -192,8 +276,8 @@ fn render_traces(out: &mut String, traces: &[SessionTrace], path: &str) {
         } else {
             0.0
         };
-        out.push_str(&format!(
-            "  {:<28} {:>5} {:>5} {:>8} {:>5.0}% {:>7} {:>8} {:>6.1}s\n",
+        let row = format!(
+            "{:<28} {:>5} {:>5} {:>8} {:>5.0}% {:>7} {:>8} {:>6.1}s",
             short_model,
             t.steps.len(),
             t.total_tool_calls,
@@ -202,7 +286,9 @@ fn render_traces(out: &mut String, traces: &[SessionTrace], path: &str) {
             fmt_tokens(t.total_output_tokens),
             format!("${:.4}", t.total_cost_usd),
             t.total_elapsed_ms as f64 / 1000.0,
-        ));
+        );
+        surf.put_str(2, ry, inner_w, &row, st_normal);
+        ry += 1;
     }
 }
 
@@ -214,54 +300,4 @@ fn fmt_tokens(n: u64) -> String {
     } else {
         format!("{n}")
     }
-}
-
-struct RawModeGuard {
-    saved_stty: Option<String>,
-}
-
-impl RawModeGuard {
-    fn enter() -> Self {
-        let saved = eko::command::Command::new("/bin/sh")
-            .args(["-c", "stty -g </dev/tty"])
-            .output()
-            .filter(|o| o.code == 0)
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .filter(|s| !s.is_empty());
-        if saved.is_some() {
-            let _ = eko::command::Command::new("/bin/sh")
-                .args(["-c", "stty -icanon -echo min 0 time 0 </dev/tty"])
-                .output();
-        }
-        Self { saved_stty: saved }
-    }
-}
-
-impl Drop for RawModeGuard {
-    fn drop(&mut self) {
-        if let Some(ref saved) = self.saved_stty {
-            let cmd = format!("stty '{}' </dev/tty", saved.replace('\'', ""));
-            let _ = eko::command::Command::new("/bin/sh")
-                .args(["-c", &cmd])
-                .output();
-        }
-    }
-}
-
-fn read_key_with_timeout(timeout: Duration) -> Option<u8> {
-    let ms = timeout.as_millis().min(i32::MAX as u128) as i32;
-    let mut pfd = eko::libc::pollfd {
-        fd: 0,
-        events: eko::libc::POLLIN,
-        revents: 0,
-    };
-    let rc = unsafe { eko::libc::poll(&mut pfd, 1, ms) };
-    if rc > 0 && (pfd.revents & eko::libc::POLLIN) != 0 {
-        let mut buf = [0u8; 1];
-        let n = unsafe { eko::libc::read(0, buf.as_mut_ptr().cast(), 1) };
-        if n == 1 {
-            return Some(buf[0]);
-        }
-    }
-    None
 }
