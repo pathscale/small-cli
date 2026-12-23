@@ -225,8 +225,24 @@ pub fn decode_bash(cmd: &str, mode: ToolMode, extra_blocks: &[String]) -> Hijack
         return HijackDecision::Pass;
     };
 
-    // Native agentcode calls always pass untouched.
+    // Native agentcode calls pass untouched unless targeting a blocked broad path (e.g. `--path .`).
     if prog == "agentcode" || prog.ends_with("/agentcode") {
+        for (i, t) in tokens.iter().enumerate().skip(1) {
+            let target = if *t == "--path" {
+                tokens.get(i + 1).map(|v| strip_quotes(v))
+            } else if let Some(v) = t.strip_prefix("--path=") {
+                Some(strip_quotes(v))
+            } else {
+                None
+            };
+            if let Some(tgt) = target {
+                if is_broad_target(tgt, extra_blocks) {
+                    return HijackDecision::Block(format!(
+                        "error: blocked broad agentcode search on '{tgt}' (scope to a src/ subdir or file)"
+                    ));
+                }
+            }
+        }
         return HijackDecision::Pass;
     }
 
