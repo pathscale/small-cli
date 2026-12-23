@@ -1,0 +1,187 @@
+use small_core::agent::{run_headless, RunOptions};
+use small_core::config::{ProviderEndpoint, ReasoningEffort};
+
+fn print_usage() {
+    eprintln!(
+        "small 0.1.0 - ultra-lean, low-token headless coding subagent CLI\n\n\
+         Usage:\n  small -m <provider/model> [OPTIONS] <PROMPT...>\n\n\
+         Options:\n  \
+           -m, --model <PROVIDER/MODEL>     Model spec (e.g. deepseek/deepseek-flash, subconscious/subconscious/deepseek-v4.1-flash-1214)\n  \
+           --cwd <DIR>                      Workspace directory (default: current directory)\n  \
+           --max-steps <N>                  Max agent turns (default: 24)\n  \
+           --prune-keep <N>                 Keep last N tool results verbatim (default: 6)\n  \
+           --reasoning-effort <LEVEL>       none | low | medium | high\n  \
+           --base-url <URL>                 Override provider base URL\n  \
+           --api-key <KEY>                  Override API key\n  \
+           --timeout <SECS>                 Per-request HTTP timeout in seconds (default: 180)\n  \
+           --trace-tokens                   Print per-step token trace to stderr\n  \
+           --trace-jsonl <PATH>             Append session JSONL trace to PATH\n  \
+           -p, --print                      Headless print mode (default)\n  \
+           -h, --help                       Show this help\n  \
+           -V, --version                    Show version"
+    );
+}
+
+fn main() {
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    if raw_args.is_empty() {
+        print_usage();
+        std::process::exit(2);
+    }
+
+    let mut model: Option<String> = std::env::var("SMALL_MODEL").ok();
+    let mut cwd: Option<String> = None;
+    let mut max_steps: usize = 24;
+    let mut prune_keep: usize = 6;
+    let mut effort: Option<ReasoningEffort> = None;
+    let mut base_url: Option<String> = None;
+    let mut api_key: Option<String> = None;
+    let mut timeout_secs: Option<u64> = None;
+    let mut trace_tokens = false;
+    let mut trace_jsonl: Option<String> = None;
+    let mut prompt_parts: Vec<String> = Vec::new();
+
+    let mut i = 0;
+    while i < raw_args.len() {
+        match raw_args[i].as_str() {
+            "-h" | "--help" => {
+                print_usage();
+                std::process::exit(0);
+            }
+            "-V" | "--version" => {
+                println!("small 0.1.0");
+                std::process::exit(0);
+            }
+            "-p" | "--print" | "--yolo" | "--dangerously-skip-permissions" => {
+                i += 1;
+            }
+            "--trace-tokens" => {
+                trace_tokens = true;
+                i += 1;
+            }
+            "-m" | "--model" => {
+                i += 1;
+                model = raw_args.get(i).cloned();
+                i += 1;
+            }
+            "--cwd" => {
+                i += 1;
+                cwd = raw_args.get(i).cloned();
+                i += 1;
+            }
+            "--max-steps" => {
+                i += 1;
+                if let Some(v) = raw_args.get(i).and_then(|s| s.parse().ok()) {
+                    max_steps = v;
+                }
+                i += 1;
+            }
+            "--prune-keep" => {
+                i += 1;
+                if let Some(v) = raw_args.get(i).and_then(|s| s.parse().ok()) {
+                    prune_keep = v;
+                }
+                i += 1;
+            }
+            "--reasoning-effort" => {
+                i += 1;
+                if let Some(s) = raw_args.get(i) {
+                    match ReasoningEffort::parse(s) {
+                        Ok(e) => effort = Some(e),
+                        Err(err) => {
+                            eprintln!("small: {err}");
+                            std::process::exit(2);
+                        }
+                    }
+                }
+                i += 1;
+            }
+            "--base-url" => {
+                i += 1;
+                base_url = raw_args.get(i).cloned();
+                i += 1;
+            }
+            "--api-key" => {
+                i += 1;
+                api_key = raw_args.get(i).cloned();
+                i += 1;
+            }
+            "--timeout" => {
+                i += 1;
+                timeout_secs = raw_args.get(i).and_then(|s| s.parse().ok());
+                i += 1;
+            }
+            "--trace-jsonl" => {
+                i += 1;
+                trace_jsonl = raw_args.get(i).cloned();
+                i += 1;
+            }
+            arg => {
+                prompt_parts.push(arg.to_string());
+                i += 1;
+            }
+        }
+    }
+
+    let model = match model {
+        Some(m) if !m.is_empty() => m,
+        _ => {
+            eprintln!("small: error: --model <provider/model> (or SMALL_MODEL) is required");
+            std::process::exit(2);
+        }
+    };
+    let prompt = prompt_parts.join(" ");
+    if prompt.trim().is_empty() {
+        eprintln!("small: error: prompt is required");
+        std::process::exit(2);
+    }
+
+    let cwd = cwd.unwrap_or_else(|| {
+        std::env::current_dir()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| ".".to_string())
+    });
+
+    let endpoint = match ProviderEndpoint::resolve(&model, base_url.as_deref(), api_key.as_deref())
+    {
+        Ok(ep) => ep,
+        Err(err) => {
+            eprintln!("small: {err}");
+            std::process::exit(2);
+        }
+    };
+
+    let opts = RunOptions {
+        cwd,
+        max_steps,
+        prune_keep_recent: prune_keep,
+        reasoning_effort: effort,
+        timeout_secs,
+        trace_jsonl,
+    };
+
+    match run_headless(&endpoint, &prompt, &opts, |step| {
+        if trace_tokens {
+            eprintln!(
+                "[small-step] step={} in={} cache={} out={} tools={} pruned={} ms={} cost=${:.5}",
+                step.step,
+                step.input_tokens,
+                step.cache_read_tokens,
+                step.output_tokens,
+                step.tool_calls,
+                step.pruned_tool_outputs,
+                step.elapsed_ms,
+                step.est_cost_usd
+            );
+        }
+    }) {
+        Ok(res) => {
+            println!("{}", res.final_text);
+            eprintln!("{}", res.trace.summary_line());
+        }
+        Err(err) => {
+            eprintln!("small: {err}");
+            std::process::exit(1);
+        }
+    }
+}

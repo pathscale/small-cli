@@ -1,0 +1,27 @@
+[workspace]
+members = ["crates/small-core", "bins/small"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/pathscale/small-cli"
+homepage = "https://github.com/pathscale/small-cli"
+
+[workspace.dependencies]
+ekostd = { version = "^0.2.13", default-features = false }
+nagoya = { version = "^0.1.27", default-features = false, features = ["reactor"] }
+nago-rustls = { version = "^0.2.3", default-features = false, features = ["webpki-roots"] }
+nago-http = { version = "^0.2.3", default-features = false }
+ps-rustcrypto = { version = "^0.6.2", default-features = false, features = ["alloc", "tls12", "zeroize", "rsa-pss"] }
+webpki-roots = { version = "^1", default-features = false }
+serde = { version = "1.0", default-features = false, features = ["alloc", "derive"] }
+serde_json = { version = "1.0", default-features = false, features = ["alloc"] }
+small-core = { version = "0.1.0", path = "crates/small-core" }
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1
