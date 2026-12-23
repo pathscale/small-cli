@@ -222,15 +222,15 @@ struct RawModeGuard {
 
 impl RawModeGuard {
     fn enter() -> Self {
-        let saved = eko::command::Command::new("stty")
-            .arg("-g")
+        let saved = eko::command::Command::new("/bin/sh")
+            .args(["-c", "stty -g </dev/tty"])
             .output()
             .filter(|o| o.code == 0)
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
             .filter(|s| !s.is_empty());
         if saved.is_some() {
-            let _ = eko::command::Command::new("stty")
-                .args(["-icanon", "-echo", "min", "0", "time", "0"])
+            let _ = eko::command::Command::new("/bin/sh")
+                .args(["-c", "stty -icanon -echo min 0 time 0 </dev/tty"])
                 .output();
         }
         Self { saved_stty: saved }
@@ -240,7 +240,10 @@ impl RawModeGuard {
 impl Drop for RawModeGuard {
     fn drop(&mut self) {
         if let Some(ref saved) = self.saved_stty {
-            let _ = eko::command::Command::new("stty").arg(saved).output();
+            let cmd = format!("stty '{}' </dev/tty", saved.replace('\'', ""));
+            let _ = eko::command::Command::new("/bin/sh")
+                .args(["-c", &cmd])
+                .output();
         }
     }
 }
