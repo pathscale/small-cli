@@ -5,7 +5,7 @@ use small_core::config::{ProviderEndpoint, PruneConfig, ReasoningEffort};
 
 fn print_usage() {
     eprintln!(
-        "small-cli 0.2.4 - ultra-lean, low-token headless coding subagent CLI\n\n\
+        "small-cli 0.2.5 - ultra-lean, low-token headless coding subagent CLI\n\n\
          Usage:\n  \
            small-cli                                       Launch live TUI (when run on a TTY)\n  \
            small-cli -m <provider/model> [OPTIONS] <PROMPT...>\n  \
@@ -97,7 +97,7 @@ fn main() {
                 std::process::exit(0);
             }
             "-V" | "--version" => {
-                println!("small-cli 0.2.4");
+                println!("small-cli 0.2.5");
                 std::process::exit(0);
             }
             "-p" | "--print" | "--yolo" | "--dangerously-skip-permissions" => {
