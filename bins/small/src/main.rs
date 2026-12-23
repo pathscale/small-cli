@@ -26,7 +26,7 @@ fn print_usage() {
          Options:\n  \
            -m, --model <PROVIDER/MODEL>     Model spec (e.g. deepseek/deepseek-flash, subconscious/subconscious/deepseek-v4.1-flash-1214)\n  \
            --cwd <DIR>                      Workspace directory (default: current directory)\n  \
-           --max-steps <N>                  Max agent turns (default: 24)\n  \
+           --max-steps <N>                  Max agent turns (default: 50; env SMALL_MAX_STEPS)\n  \
            --prune-keep <N>                 Keep last N tool results verbatim (default: 6)\n  \
            --prune-chunk <N>                Prune stale tool results in N-item chunks for KV cache stability (default: 16)\n  \
            --prune-min-tokens <N>           Only prune once estimated prompt tokens >= N; 0 = count-based (default: 64000)\n  \
@@ -142,7 +142,10 @@ fn main() {
 
     let mut model: Option<String> = std::env::var("SMALL_MODEL").ok();
     let mut cwd: Option<String> = None;
-    let mut max_steps: usize = 24;
+    let mut max_steps: usize = std::env::var("SMALL_MAX_STEPS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(50);
     let mut cli_prune_enabled: Option<bool> = None;
     let mut cli_prune_keep: Option<usize> = None;
     let mut cli_prune_chunk: Option<usize> = None;
