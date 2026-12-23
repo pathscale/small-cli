@@ -398,7 +398,7 @@ fn call_anthropic_messages(
     }
 
     let usage = root.get("usage");
-    let input_tokens = usage
+    let uncached_input_tokens = usage
         .and_then(|u| u.get("input_tokens"))
         .and_then(Value::as_u64)
         .unwrap_or(0);
@@ -406,6 +406,13 @@ fn call_anthropic_messages(
         .and_then(|u| u.get("cache_read_input_tokens"))
         .and_then(Value::as_u64)
         .unwrap_or(0);
+    let cache_creation_tokens = usage
+        .and_then(|u| u.get("cache_creation_input_tokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    // Normalize Anthropic-wire input_tokens to total prompt input (matching OpenAI-wire)
+    // so cache_read / input_tokens is always in 0..=100% and cost accounting is accurate.
+    let input_tokens = uncached_input_tokens + cache_read_tokens + cache_creation_tokens;
     let output_tokens = usage
         .and_then(|u| u.get("output_tokens"))
         .and_then(Value::as_u64)

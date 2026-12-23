@@ -312,7 +312,12 @@ fn render_dashboard(
             &model
         };
         let pct = if t.total_input_tokens > 0 {
-            (t.total_cache_read_tokens as f64 / t.total_input_tokens as f64) * 100.0
+            let denom = if t.total_cache_read_tokens > t.total_input_tokens {
+                t.total_input_tokens + t.total_cache_read_tokens
+            } else {
+                t.total_input_tokens
+            };
+            (t.total_cache_read_tokens as f64 / denom as f64) * 100.0
         } else {
             0.0
         };
