@@ -1,6 +1,7 @@
 //! House-style live TUI monitor powered by `agy-tui` (same POSIX raw-mode,
 //! alternate-screen, and cell-diffing engine as `pathscale/agy-swap-rs`).
 
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use agy_tui::{Attrs, BorderSet, Color, Event, Key, Rect, Style, Surface, Terminal};
@@ -59,16 +60,27 @@ pub fn run_tui(balance_refresh_secs: u64, trace_path_override: Option<&str>) {
     };
 
     let balance_interval = Duration::from_secs(balance_refresh_secs.max(60));
-    let mut balances = fetch_all_balances();
+    let mut balances = ProviderBalances::default();
+    let mut loading_balances = true;
     let mut last_balance_fetch = Instant::now();
     let mut last_trace_len: Option<u64> = None;
     let mut dirty = true;
 
+    let (tx, rx) = mpsc::channel::<ProviderBalances>();
+    spawn_balance_fetch(tx.clone());
+
     loop {
-        if last_balance_fetch.elapsed() >= balance_interval {
-            balances = fetch_all_balances();
+        while let Ok(fresh) = rx.try_recv() {
+            balances = fresh;
+            loading_balances = false;
             last_balance_fetch = Instant::now();
             dirty = true;
+        }
+
+        if !loading_balances && last_balance_fetch.elapsed() >= balance_interval {
+            loading_balances = true;
+            dirty = true;
+            spawn_balance_fetch(tx.clone());
         }
         let cur_trace_len = if trace_path.is_empty() {
             None
@@ -88,20 +100,30 @@ pub fn run_tui(balance_refresh_secs: u64, trace_path_override: Option<&str>) {
             };
             let poll_mins = balance_interval.as_secs() / 60;
             let _ = term.draw(false, |frame| {
-                render_dashboard(frame.surface, &balances, &traces, &trace_path, poll_mins);
+                render_dashboard(
+                    frame.surface,
+                    &balances,
+                    loading_balances,
+                    &traces,
+                    &trace_path,
+                    poll_mins,
+                );
             });
             dirty = false;
         }
 
-        match term.poll_event(5000) {
+        let wait_ms = if loading_balances { 50 } else { 2000 };
+        match term.poll_event(wait_ms) {
             Ok(Event::Key(Key::Char('q' | 'Q'), _))
             | Ok(Event::Key(Key::Esc, _))
             | Ok(Event::Signal(_)) => break,
             Ok(Event::Key(Key::Char('c' | 'C'), mods)) if mods.ctrl => break,
             Ok(Event::Key(Key::Char('r' | 'R'), _)) => {
-                balances = fetch_all_balances();
-                last_balance_fetch = Instant::now();
-                dirty = true;
+                if !loading_balances {
+                    loading_balances = true;
+                    dirty = true;
+                    spawn_balance_fetch(tx.clone());
+                }
             }
             Ok(Event::Resize(_, _)) => {
                 dirty = true;
@@ -111,9 +133,16 @@ pub fn run_tui(balance_refresh_secs: u64, trace_path_override: Option<&str>) {
     }
 }
 
+fn spawn_balance_fetch(tx: mpsc::Sender<ProviderBalances>) {
+    let _ = std::thread::spawn(move || {
+        let _ = tx.send(fetch_all_balances());
+    });
+}
+
 fn render_dashboard(
     surf: &mut Surface,
     balances: &ProviderBalances,
+    loading_balances: bool,
     traces: &[SessionTrace],
     trace_path: &str,
     poll_mins: u64,
@@ -148,7 +177,12 @@ fn render_dashboard(
     let bal_h = (4 + sub_rows).min(h.saturating_sub(5));
     let bal_rect = Rect::new(0, 1, w, bal_h);
     surf.draw_box(bal_rect, BorderSet::ROUNDED, st_border, None);
-    surf.put_str(2, 1, w.saturating_sub(4), " Provider Balances ", st_bold);
+    let bal_title = if loading_balances {
+        " Provider Balances (refreshing...) "
+    } else {
+        " Provider Balances "
+    };
+    surf.put_str(2, 1, w.saturating_sub(4), bal_title, st_bold);
 
     let inner_w = w.saturating_sub(4);
     let mut y = 2u16;
@@ -166,7 +200,10 @@ fn render_dashboard(
                 surf.put_str(2, y, 14, "DeepSeek", st_bold);
                 surf.put_str(16, y, inner_w.saturating_sub(14), &format!("unavailable ({err})"), st_yellow);
             }
-            (None, None) => {}
+            (None, None) => {
+                surf.put_str(2, y, 14, "DeepSeek", st_bold);
+                surf.put_str(16, y, 18, "loading...", st_dim);
+            }
         }
         y += 1;
     }
@@ -201,7 +238,10 @@ fn render_dashboard(
                 surf.put_str(2, y, 14, "Subconscious", st_bold);
                 surf.put_str(16, y, inner_w.saturating_sub(14), &format!("unavailable ({err})"), st_yellow);
             }
-            (None, None) => {}
+            (None, None) => {
+                surf.put_str(2, y, 14, "Subconscious", st_bold);
+                surf.put_str(16, y, 18, "loading...", st_dim);
+            }
         }
     }
 
