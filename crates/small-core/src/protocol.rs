@@ -72,6 +72,8 @@ fn call_openai_chat(
         .iter()
         .filter(|m| matches!(m, ChatMessage::ToolResult { .. }))
         .count();
+    // Prune in stable 8-item chunks so the prompt prefix stays immutable for KV caching.
+    let prune_up_to = (total_tool_results.saturating_sub(prune_keep_recent) / 8) * 8;
     let mut seen_tool_results = 0usize;
     let mut pruned_count = 0usize;
     let mut serialized = Vec::with_capacity(messages.len());
@@ -129,8 +131,8 @@ fn call_openai_chat(
                 output,
             } => {
                 seen_tool_results += 1;
-                let keep = total_tool_results.saturating_sub(seen_tool_results) < prune_keep_recent;
-                let body = if !keep && output.len() > 600 {
+                let should_prune = seen_tool_results <= prune_up_to;
+                let body = if should_prune && output.len() > 600 {
                     pruned_count += 1;
                     format!("[pruned prior tool output: {name}, {} bytes]", output.len())
                 } else {
@@ -265,6 +267,8 @@ fn call_anthropic_messages(
         .iter()
         .filter(|m| matches!(m, ChatMessage::ToolResult { .. }))
         .count();
+    // Prune in stable 8-item chunks so the prompt prefix stays immutable for KV caching.
+    let prune_up_to = (total_tool_results.saturating_sub(prune_keep_recent) / 8) * 8;
     let mut seen_tool_results = 0usize;
     let mut pruned_count = 0usize;
     let mut system_text = String::new();
@@ -311,9 +315,8 @@ fn call_anthropic_messages(
                 }) = messages.get(i)
                 {
                     seen_tool_results += 1;
-                    let keep =
-                        total_tool_results.saturating_sub(seen_tool_results) < prune_keep_recent;
-                    let body = if !keep && output.len() > 600 {
+                    let should_prune = seen_tool_results <= prune_up_to;
+                    let body = if should_prune && output.len() > 600 {
                         pruned_count += 1;
                         format!("[pruned prior tool output: {name}, {} bytes]", output.len())
                     } else {
