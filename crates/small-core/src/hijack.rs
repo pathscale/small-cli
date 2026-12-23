@@ -408,6 +408,16 @@ pub fn decode_bash(cmd: &str, mode: ToolMode, extra_blocks: &[String]) -> Hijack
                     "error: blocked broad search on '{target}' (scope to one src/ subdir or file)"
                 ));
             }
+            // Only hijack literal/token queries (or explicit -F) to agentcode;
+            // regex patterns (e.g. `fn \|struct`, `foo.*bar`) pass through.
+            let is_literal = search_mode == "phrase"
+                || (!query.is_empty()
+                    && query
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':' | ' ')));
+            if !is_literal {
+                return HijackDecision::Pass;
+            }
             // Narrow non-code targets (.md, .json, .toml, docs/, ...) pass through.
             if !is_code_target(target) {
                 return HijackDecision::Pass;
