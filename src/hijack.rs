@@ -411,6 +411,16 @@ pub fn decode_bash(cmd: &str, mode: ToolMode, extra_blocks: &[String]) -> Hijack
                 );
             }
         }
+        if prog == "rg"
+            && tokens.iter().skip(1).any(|t| {
+                let s = strip_quotes(t);
+                !s.starts_with('-') && (is_code_target(s) || is_broad_target(s, extra_blocks))
+            })
+        {
+            return HijackDecision::Block(
+                "error: blocked `rg` on code (use `grep` tool or `agentcode text-search` scoped to one src/ subdir or file)".to_string(),
+            );
+        }
         return HijackDecision::Pass;
     }
     let owned_tokens = split_shell_words(clean);
@@ -482,14 +492,29 @@ pub fn decode_bash(cmd: &str, mode: ToolMode, extra_blocks: &[String]) -> Hijack
                         i += 1;
                     }
                 }
+                "-C" | "-A" | "-B" | "--context" | "--after-context" | "--before-context" => {
+                    if tokens.get(i + 1).is_some_and(|v| v.parse::<usize>().is_ok()) {
+                        i += 1;
+                    }
+                }
                 "-n" | "-i" | "-H" | "-r" | "-R" | "-rn" | "-nr" | "-rni" | "-rnE"
                 | "--recursive" | "--" => {}
                 other if other.starts_with('-') => {
                     if other.contains('E') && !other.starts_with("--") {
                         extended = true;
+                    } else if prog == "rg"
+                        && tokens.iter().skip(1).any(|tok| {
+                            let s = strip_quotes(tok);
+                            !s.starts_with('-')
+                                && (is_code_target(s) || is_broad_target(s, extra_blocks))
+                        })
+                    {
+                        return HijackDecision::Block(
+                            "error: blocked `rg` on code (use `grep` tool or `agentcode text-search` scoped to one src/ subdir or file)".to_string(),
+                        );
                     } else {
-                    // Unsupported flag: fall back to normal execution.
-                    return HijackDecision::Pass;
+                        // Unsupported flag: fall back to normal execution.
+                        return HijackDecision::Pass;
                     }
                 }
                 pos => positional.push(strip_quotes(pos)),
@@ -561,6 +586,16 @@ pub fn decode_bash(cmd: &str, mode: ToolMode, extra_blocks: &[String]) -> Hijack
         if prog == "grep" && is_rec {
             return HijackDecision::Block(
                 "error: blocked recursive grep (use `grep` tool or `agentcode text-search` scoped to one src/ subdir or file)".to_string(),
+            );
+        }
+        if prog == "rg"
+            && positional
+                .iter()
+                .skip(1)
+                .any(|p| is_code_target(p) || is_broad_target(p, extra_blocks))
+        {
+            return HijackDecision::Block(
+                "error: blocked `rg` on code (use `grep` tool or `agentcode text-search` scoped to one src/ subdir or file)".to_string(),
             );
         }
     }
