@@ -71,6 +71,7 @@ pub fn run_tui(balance_refresh_secs: u64, trace_path_override: Option<&str>) {
     let mut last_tool_len: Option<u64> = None;
     let mut selected_run: usize = 0;
     let mut selected_tool: usize = 0;
+    let mut pinned_tool_sig: Option<(String, String, u64, String)> = None;
     let mut focus_right: bool = false;
     let mut dirty = true;
 
@@ -119,6 +120,24 @@ pub fn run_tui(balance_refresh_secs: u64, trace_path_override: Option<&str>) {
         } else {
             load_recent_tool_calls(&tool_log_path, 200)
         };
+        if selected_tool > 0 {
+            if let Some(ref sig) = pinned_tool_sig {
+                if let Some(pos) = tool_calls
+                    .iter()
+                    .enumerate()
+                    .skip(selected_tool)
+                    .find(|(_, c)| {
+                        c.tool == sig.0
+                            && c.route == sig.1
+                            && c.ms == sig.2
+                            && c.summary == sig.3
+                    })
+                    .map(|(i, _)| i)
+                {
+                    selected_tool = pos;
+                }
+            }
+        }
         if traces.is_empty() {
             selected_run = 0;
         } else if selected_run >= traces.len() {
@@ -126,8 +145,17 @@ pub fn run_tui(balance_refresh_secs: u64, trace_path_override: Option<&str>) {
         }
         if tool_calls.is_empty() {
             selected_tool = 0;
-        } else if selected_tool >= tool_calls.len() {
-            selected_tool = tool_calls.len() - 1;
+            pinned_tool_sig = None;
+        } else {
+            if selected_tool >= tool_calls.len() {
+                selected_tool = tool_calls.len() - 1;
+            }
+            if selected_tool > 0 {
+                let c = &tool_calls[selected_tool];
+                pinned_tool_sig = Some((c.tool.clone(), c.route.clone(), c.ms, c.summary.clone()));
+            } else {
+                pinned_tool_sig = None;
+            }
         }
 
         if dirty {
@@ -163,6 +191,8 @@ pub fn run_tui(balance_refresh_secs: u64, trace_path_override: Option<&str>) {
                 if focus_right {
                     if !tool_calls.is_empty() && selected_tool + 1 < tool_calls.len() {
                         selected_tool += 1;
+                        let c = &tool_calls[selected_tool];
+                        pinned_tool_sig = Some((c.tool.clone(), c.route.clone(), c.ms, c.summary.clone()));
                         dirty = true;
                     }
                 } else if !traces.is_empty() && selected_run + 1 < traces.len() {
@@ -174,6 +204,12 @@ pub fn run_tui(balance_refresh_secs: u64, trace_path_override: Option<&str>) {
                 if focus_right {
                     if selected_tool > 0 {
                         selected_tool -= 1;
+                        pinned_tool_sig = if selected_tool > 0 {
+                            let c = &tool_calls[selected_tool];
+                            Some((c.tool.clone(), c.route.clone(), c.ms, c.summary.clone()))
+                        } else {
+                            None
+                        };
                         dirty = true;
                     }
                 } else if selected_run > 0 {
