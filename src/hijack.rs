@@ -258,7 +258,7 @@ pub fn decode_bash(cmd: &str, mode: ToolMode, extra_blocks: &[String]) -> Hijack
                     "error: blocked `{base}` in block mode (use `agentcode text-search` for searches, `read` for files, `apply_patch` for edits)"
                 ));
             }
-        } else if matches!(base, "sed" | "cat" | "head" | "find") {
+        } else if matches!(base, "sed" | "cat" | "head" | "find" | "awk" | "gawk" | "mawk") {
             return HijackDecision::Block(format!(
                 "error: blocked `{base}` in block mode (use `agentcode text-search` for searches, `read` for files, `apply_patch` for edits)"
             ));
@@ -336,6 +336,17 @@ pub fn decode_bash(cmd: &str, mode: ToolMode, extra_blocks: &[String]) -> Hijack
                 return HijackDecision::Block(
                     "error: blocked broad `rg` (scope to one src/ subdir or file)".to_string(),
                 );
+            }
+        }
+    }
+
+    if matches!(prog, "awk" | "gawk" | "mawk") {
+        if let Some(last) = tokens.last() {
+            let t = strip_quotes(last);
+            if !t.starts_with('-') && (is_code_target(t) || is_broad_target(t, extra_blocks)) {
+                return HijackDecision::Block(format!(
+                    "error: blocked `{prog}` on '{t}' (use `read` for line ranges or `agentcode text-search` for searches)"
+                ));
             }
         }
     }

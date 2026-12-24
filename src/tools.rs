@@ -246,22 +246,128 @@ fn classify_tool_call(
         }
         "bash" => {
             let cmd = args.get("command").and_then(Value::as_str).unwrap_or("");
-            let route = match decode_bash(cmd, mode, block_paths) {
-                HijackDecision::ToAgentcode { .. } => "hijack-ac",
-                HijackDecision::ToRead { .. } => "hijack-read",
-                HijackDecision::Block(_) => "block",
-                HijackDecision::Pass => {
-                    if cmd.contains("agentcode") {
-                        "ac"
-                    } else {
-                        "bash"
-                    }
-                }
-            };
+            let route = classify_bash_route(cmd, mode, block_paths);
             (route, clean(cmd))
         }
         _ => ("other", String::new()),
     }
+}
+
+fn classify_bash_route(cmd: &str, mode: ToolMode, block_paths: &[String]) -> &'static str {
+    let segs = split_compound_shell(cmd);
+    if segs.len() > 1 {
+        let mut saw_ac = false;
+        let mut saw_read = false;
+        for (seg, _) in &segs {
+            match decode_bash(seg, mode, block_paths) {
+                HijackDecision::Block(_) => return "block",
+                HijackDecision::ToAgentcode { .. } => saw_ac = true,
+                HijackDecision::ToRead { .. } => saw_read = true,
+                HijackDecision::Pass => {}
+            }
+        }
+        if saw_ac {
+            return "hijack-ac";
+        }
+        if saw_read {
+            return "hijack-read";
+        }
+        return "bash";
+    }
+    match decode_bash(cmd, mode, block_paths) {
+        HijackDecision::ToAgentcode { .. } => "hijack-ac",
+        HijackDecision::ToRead { .. } => "hijack-read",
+        HijackDecision::Block(_) => "block",
+        HijackDecision::Pass => {
+            let first = cmd.split_whitespace().next().unwrap_or("");
+            if first == "agentcode" || first.ends_with("/agentcode") {
+                "ac"
+            } else {
+                "bash"
+            }
+        }
+    }
+}
+
+/// Split a shell command on top-level `;` or `&&` (outside quotes, parens, braces, backticks).
+/// Each item is `(segment, preceded_by_and)`.
+fn split_compound_shell(cmd: &str) -> Vec<(&str, bool)> {
+    let bytes = cmd.as_bytes();
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let mut prev_and = false;
+    let mut i = 0usize;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut in_backtick = false;
+    let mut paren_depth: u32 = 0;
+    let mut brace_depth: u32 = 0;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_single {
+            if b == b'\'' {
+                in_single = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'\\' && i + 1 < bytes.len() {
+            i += 2;
+            continue;
+        }
+        if in_double {
+            if b == b'"' {
+                in_double = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_backtick {
+            if b == b'`' {
+                in_backtick = false;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'\'' => in_single = true,
+            b'"' => in_double = true,
+            b'`' => in_backtick = true,
+            b'(' => paren_depth += 1,
+            b')' => paren_depth = paren_depth.saturating_sub(1),
+            b'{' => brace_depth += 1,
+            b'}' => brace_depth = brace_depth.saturating_sub(1),
+            b';' if paren_depth == 0 && brace_depth == 0 => {
+                let seg = cmd[start..i].trim();
+                if !seg.is_empty() {
+                    out.push((seg, prev_and));
+                }
+                start = i + 1;
+                prev_and = false;
+            }
+            b'&' if paren_depth == 0
+                && brace_depth == 0
+                && i + 1 < bytes.len()
+                && bytes[i + 1] == b'&' =>
+            {
+                let seg = cmd[start..i].trim();
+                if !seg.is_empty() {
+                    out.push((seg, prev_and));
+                }
+                start = i + 2;
+                prev_and = true;
+                i += 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let tail = cmd[start..].trim();
+    if !tail.is_empty() {
+        out.push((tail, prev_and));
+    }
+    out
 }
 
 fn tool_read(cwd: &str, args: &Value, mode: ToolMode, allow_dirs: &[String]) -> String {
@@ -330,6 +436,46 @@ fn tool_bash(
     let Some(cmd) = args.get("command").and_then(Value::as_str) else {
         return "error: missing 'command'".to_string();
     };
+    let segs = split_compound_shell(cmd);
+    if segs.len() > 1 {
+        let any_intercept = segs.iter().any(|(seg, _)| {
+            !matches!(decode_bash(seg, mode, block_paths), HijackDecision::Pass)
+        });
+        if any_intercept {
+            let mut combined = String::new();
+            let mut last_ok = true;
+            for (seg, preceded_by_and) in segs {
+                if preceded_by_and && !last_ok {
+                    break;
+                }
+                let out = tool_bash_single(cwd, seg, timeout_secs, mode, allow_dirs, block_paths);
+                if out.starts_with("blocked:") {
+                    return out;
+                }
+                last_ok = out.starts_with("exit=0");
+                let body = out
+                    .strip_prefix("exit=0\n")
+                    .unwrap_or(&out);
+                if !combined.is_empty() && !combined.ends_with('\n') {
+                    combined.push('\n');
+                }
+                combined.push_str(body);
+            }
+            let code = if last_ok { 0 } else { 1 };
+            return format!("exit={code}\n{combined}");
+        }
+    }
+    tool_bash_single(cwd, cmd, timeout_secs, mode, allow_dirs, block_paths)
+}
+
+fn tool_bash_single(
+    cwd: &str,
+    cmd: &str,
+    timeout_secs: u64,
+    mode: ToolMode,
+    allow_dirs: &[String],
+    block_paths: &[String],
+) -> String {
     match decode_bash(cmd, mode, block_paths) {
         HijackDecision::Block(reason) => return reason,
         HijackDecision::ToRead { path, start, end } => {
