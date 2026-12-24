@@ -351,6 +351,36 @@ pub fn decode_bash(cmd: &str, mode: ToolMode, extra_blocks: &[String]) -> Hijack
         }
     }
 
+    // Block scripting-language one-liners (`perl`, `python*`, `ruby`, `node`) and
+    // shell redirections (`>`, `>>`, `tee`) targeting Rust (`.rs`) files.
+    if matches!(prog, "perl" | "python" | "python3" | "ruby" | "node")
+        && (trimmed.contains(".rs") || tokens.iter().skip(1).any(|t| is_code_target(strip_quotes(t))))
+    {
+        return HijackDecision::Block(format!(
+            "error: blocked `{prog}` on source code (use `agentcode text-search` to search, `read` to inspect, `apply_patch` to edit)"
+        ));
+    }
+    if matches!(prog, "egrep" | "fgrep" | "ag" | "ack") {
+        return HijackDecision::Block(format!(
+            "error: blocked `{prog}` (use `grep` tool or `agentcode text-search` scoped to a src/ subdir or file)"
+        ));
+    }
+    if prog == "git" && tokens.get(1).copied() == Some("grep") {
+        return HijackDecision::Block(
+            "error: blocked `git grep` (use `grep` tool or `agentcode text-search` scoped to a src/ subdir or file)".to_string(),
+        );
+    }
+    if (trimmed.contains('>') || prog == "tee")
+        && tokens.iter().any(|t| {
+            let s = strip_quotes(t).trim_start_matches('>');
+            s.ends_with(".rs")
+        })
+    {
+        return HijackDecision::Block(
+            "error: blocked shell write to `.rs` file (use `apply_patch` for Rust edits)".to_string(),
+        );
+    }
+
     // Strip harmless stderr redirects (e.g. `2>&1`, `2>/dev/null`) before hijack decoding.
     let clean = trimmed
         .trim_end_matches("2>&1")
