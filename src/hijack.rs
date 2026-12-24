@@ -507,8 +507,22 @@ pub fn decode_bash(cmd: &str, mode: ToolMode, extra_blocks: &[String]) -> Hijack
                     raw_query.to_string()
                 }
             };
-            // Narrow non-code targets (.md, .json, .toml, docs/, ...) pass through.
+            // Narrow non-code targets (.md, .json, .toml, docs/, ...) pass through,
+            // EXCEPT recursive `grep -r` must never fall through to raw bash.
             if !is_code_target(target) {
+                let is_rec = tokens.iter().skip(1).any(|t| {
+                    *t == "-r"
+                        || *t == "-R"
+                        || *t == "--recursive"
+                        || (t.starts_with('-')
+                            && !t.starts_with("--")
+                            && (t.contains('r') || t.contains('R')))
+                });
+                if is_rec {
+                    return HijackDecision::Block(format!(
+                        "error: blocked recursive grep on '{target}' (scope to one src/ subdir or file, or use `agentcode text-search`)"
+                    ));
+                }
                 return HijackDecision::Pass;
             }
             return HijackDecision::ToAgentcode {
@@ -518,6 +532,21 @@ pub fn decode_bash(cmd: &str, mode: ToolMode, extra_blocks: &[String]) -> Hijack
                 limit,
                 locations_only,
             };
+        }
+        // Any recursive `grep -r` that couldn't be hijacked (e.g. multiple paths,
+        // `--include=...` globs, or outside-workspace dirs) must be blocked.
+        let is_rec = tokens.iter().skip(1).any(|t| {
+            *t == "-r"
+                || *t == "-R"
+                || *t == "--recursive"
+                || (t.starts_with('-')
+                    && !t.starts_with("--")
+                    && (t.contains('r') || t.contains('R')))
+        });
+        if prog == "grep" && is_rec {
+            return HijackDecision::Block(
+                "error: blocked recursive grep (use `grep` tool or `agentcode text-search` scoped to one src/ subdir or file)".to_string(),
+            );
         }
     }
 
