@@ -370,12 +370,20 @@ pub fn decode_bash(cmd: &str, mode: ToolMode, extra_blocks: &[String]) -> Hijack
             "error: blocked `git grep` (use `grep` tool or `agentcode text-search` scoped to a src/ subdir or file)".to_string(),
         );
     }
-    if (trimmed.contains('>') || prog == "tee")
-        && tokens.iter().any(|t| {
-            let s = strip_quotes(t).trim_start_matches('>');
-            s.ends_with(".rs")
+    let writes_rs = if prog == "tee" {
+        tokens.iter().skip(1).any(|t| strip_quotes(t).ends_with(".rs"))
+    } else {
+        tokens.iter().enumerate().any(|(i, t)| {
+            let s = strip_quotes(t);
+            let direct_redir = (s.starts_with('>') || s.starts_with("1>"))
+                && s.trim_start_matches(['1', '>']).ends_with(".rs");
+            let prev_redir = i > 0
+                && matches!(tokens[i - 1], ">" | ">>" | "1>" | "1>>")
+                && s.ends_with(".rs");
+            direct_redir || prev_redir
         })
-    {
+    };
+    if writes_rs {
         return HijackDecision::Block(
             "error: blocked shell write to `.rs` file (use `apply_patch` for Rust edits)".to_string(),
         );
