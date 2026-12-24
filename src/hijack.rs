@@ -396,6 +396,21 @@ pub fn decode_bash(cmd: &str, mode: ToolMode, extra_blocks: &[String]) -> Hijack
         .trim_end_matches("2>/dev/null")
         .trim_end();
     if mode != ToolMode::Hijack || has_shell_operator(clean) {
+        if prog == "grep" {
+            let is_rec = tokens.iter().skip(1).any(|t| {
+                *t == "-r"
+                    || *t == "-R"
+                    || *t == "--recursive"
+                    || (t.starts_with('-')
+                        && !t.starts_with("--")
+                        && (t.contains('r') || t.contains('R')))
+            });
+            if is_rec {
+                return HijackDecision::Block(
+                    "error: blocked recursive grep (use `grep` tool or `agentcode text-search` scoped to one src/ subdir or file)".to_string(),
+                );
+            }
+        }
         return HijackDecision::Pass;
     }
     let owned_tokens = split_shell_words(clean);
