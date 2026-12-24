@@ -398,7 +398,8 @@ pub fn decode_bash(cmd: &str, mode: ToolMode, extra_blocks: &[String]) -> Hijack
     if mode != ToolMode::Hijack || has_shell_operator(clean) {
         return HijackDecision::Pass;
     }
-    let tokens: Vec<&str> = clean.split_whitespace().collect();
+    let owned_tokens = split_shell_words(clean);
+    let tokens: Vec<&str> = owned_tokens.iter().map(String::as_str).collect();
 
     // Hijack: pipeless `cat <file>` -> in-process `read`
     if prog == "cat" && tokens.len() == 2 && !tokens[1].starts_with('-') {
@@ -409,7 +410,16 @@ pub fn decode_bash(cmd: &str, mode: ToolMode, extra_blocks: &[String]) -> Hijack
         };
     }
 
-    // Hijack: `head -n N <file>` -> in-process `read`
+    // Hijack: `head -n N <file>` or `head -N <file>` -> in-process `read`
+    if prog == "head" && tokens.len() == 3 && tokens[1].starts_with('-') {
+        if let Ok(n) = tokens[1][1..].parse::<u64>() {
+            return HijackDecision::ToRead {
+                path: strip_quotes(tokens[2]).to_string(),
+                start: Some(1),
+                end: Some(n.max(1)),
+            };
+        }
+    }
     if prog == "head" && tokens.len() == 4 && tokens[1] == "-n" {
         if let Ok(n) = tokens[2].parse::<u64>() {
             return HijackDecision::ToRead {
@@ -512,4 +522,60 @@ pub fn decode_bash(cmd: &str, mode: ToolMode, extra_blocks: &[String]) -> Hijack
     }
 
     HijackDecision::Pass
+}
+
+/// Quote-aware shell word splitter (keeps quoted multi-word patterns intact).
+fn split_shell_words(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if in_single {
+            if c == '\'' {
+                in_single = false;
+            } else {
+                cur.push(c);
+            }
+            continue;
+        }
+        if in_double {
+            if c == '"' {
+                in_double = false;
+            } else if c == '\\' {
+                if let Some(&next) = chars.peek() {
+                    if matches!(next, '"' | '\\' | '$' | '`') {
+                        cur.push(chars.next().unwrap());
+                    } else {
+                        cur.push(c);
+                    }
+                } else {
+                    cur.push(c);
+                }
+            } else {
+                cur.push(c);
+            }
+            continue;
+        }
+        match c {
+            '\'' => in_single = true,
+            '"' => in_double = true,
+            '\\' => {
+                if let Some(next) = chars.next() {
+                    cur.push(next);
+                }
+            }
+            w if w.is_whitespace() => {
+                if !cur.is_empty() {
+                    out.push(core::mem::take(&mut cur));
+                }
+            }
+            other => cur.push(other),
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
 }

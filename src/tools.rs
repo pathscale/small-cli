@@ -443,12 +443,21 @@ fn tool_bash(
         });
         if any_intercept {
             let mut combined = String::new();
+            let mut cur_cwd = cwd.to_string();
             let mut last_ok = true;
             for (seg, preceded_by_and) in segs {
                 if preceded_by_and && !last_ok {
                     break;
                 }
-                let out = tool_bash_single(cwd, seg, timeout_secs, mode, allow_dirs, block_paths);
+                if let Some(rest) = seg.strip_prefix("cd ") {
+                    let dir = rest.trim().trim_matches(|c| c == '\'' || c == '"');
+                    if !dir.is_empty() && !dir.contains(' ') {
+                        cur_cwd = resolve_path(&cur_cwd, dir);
+                        last_ok = true;
+                        continue;
+                    }
+                }
+                let out = tool_bash_single(&cur_cwd, seg, timeout_secs, mode, allow_dirs, block_paths);
                 if out.starts_with("blocked:") {
                     return out;
                 }
