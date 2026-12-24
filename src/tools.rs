@@ -185,6 +185,8 @@ pub fn execute_tool_raw(
     allow_dirs: &[String],
     block_paths: &[String],
 ) -> String {
+    let start = eko::time::Instant::now();
+    let (route, summary) = classify_tool_call(name, args, mode, block_paths);
     let raw = match name {
         "read" => tool_read(cwd, args, mode, allow_dirs),
         "bash" => tool_bash(cwd, args, timeout_secs, mode, allow_dirs, block_paths),
@@ -192,7 +194,74 @@ pub fn execute_tool_raw(
         "grep" => tool_grep(cwd, args, timeout_secs, mode, allow_dirs, block_paths),
         other => format!("error: unknown tool '{other}'"),
     };
+    let final_route = if raw.starts_with("blocked:") {
+        "block"
+    } else {
+        route
+    };
+    crate::trace::append_tool_call_log(&crate::trace::ToolCallLog {
+        tool: name.to_string(),
+        route: final_route.to_string(),
+        ms: start.elapsed().as_millis() as u64,
+        summary,
+    });
     raw
+}
+
+fn classify_tool_call(
+    name: &str,
+    args: &Value,
+    mode: ToolMode,
+    block_paths: &[String],
+) -> (&'static str, String) {
+    let clean = |s: &str| -> String {
+        s.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(120)
+            .collect()
+    };
+    match name {
+        "read" => {
+            let p = args.get("path").and_then(Value::as_str).unwrap_or("");
+            ("read", clean(p))
+        }
+        "grep" => {
+            let pat = args.get("pattern").and_then(Value::as_str).unwrap_or("");
+            let p = args.get("path").and_then(Value::as_str).unwrap_or(".");
+            ("ac", clean(&format!("{pat} @ {p}")))
+        }
+        "apply_patch" => {
+            let patch = args.get("patch").and_then(Value::as_str).unwrap_or("");
+            let first = patch
+                .lines()
+                .find(|l| {
+                    l.starts_with("*** Update File:")
+                        || l.starts_with("*** Add File:")
+                        || l.starts_with("*** Delete File:")
+                })
+                .unwrap_or("patch");
+            ("patch", clean(first))
+        }
+        "bash" => {
+            let cmd = args.get("command").and_then(Value::as_str).unwrap_or("");
+            let route = match decode_bash(cmd, mode, block_paths) {
+                HijackDecision::ToAgentcode { .. } => "hijack-ac",
+                HijackDecision::ToRead { .. } => "hijack-read",
+                HijackDecision::Block(_) => "block",
+                HijackDecision::Pass => {
+                    if cmd.contains("agentcode") {
+                        "ac"
+                    } else {
+                        "bash"
+                    }
+                }
+            };
+            (route, clean(cmd))
+        }
+        _ => ("other", String::new()),
+    }
 }
 
 fn tool_read(cwd: &str, args: &Value, mode: ToolMode, allow_dirs: &[String]) -> String {

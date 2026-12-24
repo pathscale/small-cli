@@ -59,6 +59,67 @@ pub fn default_trace_jsonl_path() -> Option<String> {
     Some(format!("{dir}/runs.jsonl"))
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ToolCallLog {
+    pub tool: String,
+    pub route: String,
+    pub ms: u64,
+    pub summary: String,
+}
+
+pub fn default_tool_log_path() -> Option<String> {
+    if let Some(p) = eko::env::var("SMALL_TOOL_LOG_JSONL") {
+        if !p.trim().is_empty() {
+            return Some(p);
+        }
+    }
+    let home = eko::env::var("HOME")?;
+    let dir = format!("{home}/.local/state/small-cli");
+    let _ = eko::file::create_dir_all(&dir);
+    Some(format!("{dir}/tools.jsonl"))
+}
+
+pub fn append_tool_call_log(entry: &ToolCallLog) {
+    let Some(path) = default_tool_log_path() else {
+        return;
+    };
+    let Ok(line) = serde_json::to_string(entry) else {
+        return;
+    };
+    let existing = eko::file::read_to_string(&path).unwrap_or_default();
+    let mut lines: Vec<&str> = existing.lines().filter(|l| !l.trim().is_empty()).collect();
+    if lines.len() >= 500 {
+        lines.drain(0..(lines.len() - 499));
+    }
+    let mut out = String::with_capacity(existing.len() + line.len() + 2);
+    for l in lines {
+        out.push_str(l);
+        out.push('\n');
+    }
+    out.push_str(&line);
+    out.push('\n');
+    let _ = eko::file::write(&path, out.as_bytes());
+}
+
+pub fn load_recent_tool_calls(path: &str, max_entries: usize) -> Vec<ToolCallLog> {
+    let Ok(raw) = eko::file::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for line in raw.lines().rev() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Ok(t) = serde_json::from_str::<ToolCallLog>(line) {
+            out.push(t);
+            if out.len() >= max_entries {
+                break;
+            }
+        }
+    }
+    out
+}
+
 pub fn load_recent_traces(path: &str, max_entries: usize) -> Vec<SessionTrace> {
     let Ok(raw) = eko::file::read_to_string(path) else {
         return Vec::new();
