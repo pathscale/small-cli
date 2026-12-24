@@ -376,6 +376,9 @@ fn tool_read(cwd: &str, args: &Value, mode: ToolMode, allow_dirs: &[String]) -> 
     };
     let path = resolve_path(cwd, rel);
     if mode != ToolMode::Passthrough {
+        if crate::hijack::is_secret_path(&path) {
+            return crate::hijack::SECRET_BLOCK_MSG.to_string();
+        }
         if let Err(msg) = check_path_scope(cwd, &path, allow_dirs) {
             return msg.to_string();
         }
@@ -407,8 +410,49 @@ fn tool_read(cwd: &str, args: &Value, mode: ToolMode, allow_dirs: &[String]) -> 
     out
 }
 
-fn run_with_timeout(cwd: &str, cmd: &str, timeout_secs: u64) -> Option<eko::command::Output> {
+fn is_secret_env_key(k: &str) -> bool {
+    let u = k.to_ascii_uppercase();
+    u.contains("API_KEY")
+        || u.contains("SECRET")
+        || u.contains("TOKEN")
+        || u.contains("PASSWORD")
+        || u.contains("PRIVATE_KEY")
+        || u.starts_with("AWS_")
+        || u.starts_with("DOPPLER_")
+        || u.starts_with("FLY_")
+}
+
+#[cfg(target_os = "macos")]
+fn build_seatbelt_profile(cwd: &str) -> Option<String> {
+    let home = std::env::var("HOME").ok()?;
+    let esc = |p: &str| p.replace('\\', "\\\\").replace('"', "\\\"");
+    let h = esc(&home);
+    let c = esc(cwd);
+    Some(format!(
+        "(version 1)\n\
+         (allow default)\n\
+         (deny file-read*\n\
+           (subpath \"{h}/.ssh\")\n\
+           (subpath \"{h}/.aws\")\n\
+           (subpath \"{h}/.gnupg\")\n\
+           (subpath \"{h}/.gemini\")\n\
+           (literal \"{h}/.netrc\")\n\
+           (literal \"{h}/.cargo/credentials\")\n\
+           (literal \"{h}/.cargo/credentials.toml\"))\n\
+         (deny file-write* (subpath \"{h}\"))\n\
+         (allow file-write*\n\
+           (subpath \"{c}\")\n\
+           (subpath \"/tmp\")\n\
+           (subpath \"/private/tmp\")\n\
+           (subpath \"{h}/.local/state\")\n\
+           (subpath \"{h}/.cargo\"))\n"
+    ))
+}
+
+fn run_with_timeout(cwd: &str, cmd: &str, timeout_secs: u64) -> Option<std::process::Output> {
     let secs = timeout_secs.max(1);
+    let first = cmd.split_whitespace().next().unwrap_or("");
+    let is_secret_cli = first == "agent-secrets-cli" || first.ends_with("/agent-secrets-cli");
     // Portable POSIX watchdog: kills the child process if it exceeds `secs`,
     // preventing hung pipes on broad searches or stalled commands.
     let wrapped = format!(
@@ -416,13 +460,46 @@ fn run_with_timeout(cwd: &str, cmd: &str, timeout_secs: u64) -> Option<eko::comm
          elif command -v perl >/dev/null 2>&1; then exec perl -e 'alarm shift; exec @ARGV' {secs} /bin/sh -c \"$1\"; \
          else exec /bin/sh -c \"$1\"; fi"
     );
-    eko::command::Command::new("/bin/sh")
-        .arg("-c")
-        .arg(&wrapped)
-        .arg("small-watchdog")
-        .arg(cmd)
-        .current_dir(cwd)
-        .output()
+
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let use_sb = !is_secret_cli
+            && std::env::var("SMALL_NO_SANDBOX").is_err()
+            && std::path::Path::new("/usr/bin/sandbox-exec").exists();
+        if let Some(profile) = use_sb.then(|| build_seatbelt_profile(cwd)).flatten() {
+            let mut c = std::process::Command::new("/usr/bin/sandbox-exec");
+            c.arg("-p")
+                .arg(profile)
+                .arg("/bin/sh")
+                .arg("-c")
+                .arg(&wrapped)
+                .arg("small-watchdog")
+                .arg(cmd);
+            c
+        } else {
+            let mut c = std::process::Command::new("/bin/sh");
+            c.arg("-c").arg(&wrapped).arg("small-watchdog").arg(cmd);
+            c
+        }
+    };
+
+    #[cfg(not(target_os = "macos"))]
+    let mut command = {
+        let mut c = std::process::Command::new("/bin/sh");
+        c.arg("-c").arg(&wrapped).arg("small-watchdog").arg(cmd);
+        c
+    };
+
+    command.current_dir(cwd);
+    if !is_secret_cli {
+        command.env_clear();
+        for (k, v) in std::env::vars() {
+            if !is_secret_env_key(&k) {
+                command.env(k, v);
+            }
+        }
+    }
+    command.output().ok()
 }
 
 fn tool_bash(
@@ -539,7 +616,7 @@ fn tool_bash_single(
         Some(o) => o,
         None => return "error spawning shell".to_string(),
     };
-    let code = output.code;
+    let code = output.status.code().unwrap_or(-1);
     if code == 124 || code == 142 {
         return format!("error: command timed out after {timeout_secs}s (scope your command or search narrower)");
     }
@@ -622,7 +699,8 @@ fn tool_grep(
         Some(o) => o,
         None => return "error running search".to_string(),
     };
-    if output.code == 124 || output.code == 142 {
+    let code = output.status.code().unwrap_or(-1);
+    if code == 124 || code == 142 {
         return format!(
             "error: grep timed out after {}s on '{path}' (scope to a single file or subdirectory)",
             timeout_secs.min(30)

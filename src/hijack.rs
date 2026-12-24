@@ -137,6 +137,30 @@ pub fn is_code_target(path: &str) -> bool {
     false
 }
 
+/// True when `path` points at a secret/credential file or directory.
+pub fn is_secret_path(path: &str) -> bool {
+    let trimmed = path.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return false;
+    }
+    let base = trimmed.rsplit('/').next().unwrap_or(trimmed);
+    if base == ".env" || base.starts_with(".env.") || base == ".netrc" {
+        return true;
+    }
+    for seg in trimmed.split('/') {
+        if matches!(seg, ".ssh" | ".aws" | ".gnupg") {
+            return true;
+        }
+    }
+    trimmed.ends_with("/.cargo/credentials")
+        || trimmed.ends_with("/.cargo/credentials.toml")
+        || trimmed == ".cargo/credentials"
+        || trimmed == ".cargo/credentials.toml"
+}
+
+pub const SECRET_BLOCK_MSG: &str =
+    "error: blocked direct secret/credential access (use `agent-secrets-cli` to manage or inject secrets without printing raw values)";
+
 /// Enforce workspace sandbox: resolved path must live under `cwd`, `/tmp`,
 /// or an explicitly allowlisted directory in `allow_dirs`.
 pub fn check_path_scope(
@@ -227,6 +251,16 @@ pub fn decode_bash(cmd: &str, mode: ToolMode, extra_blocks: &[String]) -> Hijack
     let Some(&prog) = tokens.first() else {
         return HijackDecision::Pass;
     };
+    let prog_base = prog.rsplit('/').next().unwrap_or(prog);
+    if prog_base == "agent-secrets-cli" {
+        return HijackDecision::Pass;
+    }
+    if matches!(prog_base, "env" | "printenv") && tokens.len() <= 2 {
+        return HijackDecision::Block(SECRET_BLOCK_MSG.to_string());
+    }
+    if tokens.iter().skip(1).any(|t| is_secret_path(strip_quotes(t))) {
+        return HijackDecision::Block(SECRET_BLOCK_MSG.to_string());
+    }
 
     // Native agentcode calls pass untouched unless targeting a blocked broad path (e.g. `--path .`).
     if prog == "agentcode" || prog.ends_with("/agentcode") {
